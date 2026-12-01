@@ -11,7 +11,7 @@ A Go web application for browsing live NHL standings, team rosters, and player s
 
 ## Prerequisites
 
-- [Go](https://go.dev/dl/) 1.22+
+- [Go](https://go.dev/dl/) 1.27.4+
 
 ## Running locally
 
