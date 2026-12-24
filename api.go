@@ -37,27 +37,27 @@ type StandingsResponse struct {
 }
 
 type TeamStanding struct {
-	TeamName       LocalizedName `json:"teamName"`
-	TeamAbbrev     LocalizedName `json:"teamAbbrev"`
-	TeamLogo       string        `json:"teamLogo"`
-	ConferenceName string        `json:"conferenceName"`
-	DivisionName   string        `json:"divisionName"`
-	GamesPlayed    int           `json:"gamesPlayed"`
-	Wins           int           `json:"wins"`
-	Losses         int           `json:"losses"`
-	OtLosses       int           `json:"otLosses"`
-	Points         int           `json:"points"`
-	GoalFor        int           `json:"goalFor"`
-	GoalAgainst    int           `json:"goalAgainst"`
-	GoalDifferential int         `json:"goalDifferential"`
-	StreakCode     string        `json:"streakCode"`
-	StreakCount    int           `json:"streakCount"`
-	L10Wins        int           `json:"l10Wins"`
-	L10Losses      int           `json:"l10Losses"`
-	L10OtLosses    int           `json:"l10OtLosses"`
-	PointPctg      float64       `json:"pointPctg"`
-	RegulationWins int           `json:"regulationWins"`
-	SeasonID       int           `json:"seasonId"`
+	TeamName         LocalizedName `json:"teamName"`
+	TeamAbbrev       LocalizedName `json:"teamAbbrev"`
+	TeamLogo         string        `json:"teamLogo"`
+	ConferenceName   string        `json:"conferenceName"`
+	DivisionName     string        `json:"divisionName"`
+	GamesPlayed      int           `json:"gamesPlayed"`
+	Wins             int           `json:"wins"`
+	Losses           int           `json:"losses"`
+	OtLosses         int           `json:"otLosses"`
+	Points           int           `json:"points"`
+	GoalFor          int           `json:"goalFor"`
+	GoalAgainst      int           `json:"goalAgainst"`
+	GoalDifferential int           `json:"goalDifferential"`
+	StreakCode       string        `json:"streakCode"`
+	StreakCount      int           `json:"streakCount"`
+	L10Wins          int           `json:"l10Wins"`
+	L10Losses        int           `json:"l10Losses"`
+	L10OtLosses      int           `json:"l10OtLosses"`
+	PointPctg        float64       `json:"pointPctg"`
+	RegulationWins   int           `json:"regulationWins"`
+	SeasonID         int           `json:"seasonId"`
 }
 
 type LocalizedName struct {
@@ -81,18 +81,18 @@ type RosterResponse struct {
 }
 
 type RosterPlayer struct {
-	ID            int           `json:"id"`
-	Headshot      string        `json:"headshot"`
-	FirstName     LocalizedName `json:"firstName"`
-	LastName      LocalizedName `json:"lastName"`
-	SweaterNumber int           `json:"sweaterNumber"`
-	PositionCode  string        `json:"positionCode"`
-	ShootsCatches string        `json:"shootsCatches"`
-	HeightInInches int          `json:"heightInInches"`
-	WeightInPounds int          `json:"weightInPounds"`
-	BirthDate     string        `json:"birthDate"`
-	BirthCountry  string        `json:"birthCountry"`
-	BirthCity     LocalizedName `json:"birthCity"`
+	ID             int           `json:"id"`
+	Headshot       string        `json:"headshot"`
+	FirstName      LocalizedName `json:"firstName"`
+	LastName       LocalizedName `json:"lastName"`
+	SweaterNumber  int           `json:"sweaterNumber"`
+	PositionCode   string        `json:"positionCode"`
+	ShootsCatches  string        `json:"shootsCatches"`
+	HeightInInches int           `json:"heightInInches"`
+	WeightInPounds int           `json:"weightInPounds"`
+	BirthDate      string        `json:"birthDate"`
+	BirthCountry   string        `json:"birthCountry"`
+	BirthCity      LocalizedName `json:"birthCity"`
 }
 
 func currentSeasonID() string {
@@ -116,24 +116,24 @@ func fetchRoster(teamAbbrev string) (*RosterResponse, error) {
 // --- Player ---
 
 type PlayerLanding struct {
-	FirstName     LocalizedName   `json:"firstName"`
-	LastName      LocalizedName   `json:"lastName"`
-	Position      string          `json:"position"`
-	Headshot      string          `json:"headshot"`
-	HeroImage     string          `json:"heroImage"`
-	SweaterNumber int             `json:"sweaterNumber"`
-	TeamLogo      string          `json:"teamLogo"`
-	ShootsCatches string          `json:"shootsCatches"`
-	HeightInInches int            `json:"heightInInches"`
-	WeightInPounds int            `json:"weightInPounds"`
-	BirthDate     string          `json:"birthDate"`
-	BirthCity     LocalizedName   `json:"birthCity"`
-	BirthCountry  string          `json:"birthCountry"`
-	CurrentTeamAbbrev string        `json:"currentTeamAbbrev"`
-	FeaturedStats json.RawMessage `json:"featuredStats"`
-	Last5Games    json.RawMessage `json:"last5Games"`
-	CareerTotals  json.RawMessage `json:"careerTotals"`
-	SeasonTotals  json.RawMessage `json:"seasonTotals"`
+	FirstName         LocalizedName   `json:"firstName"`
+	LastName          LocalizedName   `json:"lastName"`
+	Position          string          `json:"position"`
+	Headshot          string          `json:"headshot"`
+	HeroImage         string          `json:"heroImage"`
+	SweaterNumber     int             `json:"sweaterNumber"`
+	TeamLogo          string          `json:"teamLogo"`
+	ShootsCatches     string          `json:"shootsCatches"`
+	HeightInInches    int             `json:"heightInInches"`
+	WeightInPounds    int             `json:"weightInPounds"`
+	BirthDate         string          `json:"birthDate"`
+	BirthCity         LocalizedName   `json:"birthCity"`
+	BirthCountry      string          `json:"birthCountry"`
+	CurrentTeamAbbrev string          `json:"currentTeamAbbrev"`
+	FeaturedStats     json.RawMessage `json:"featuredStats"`
+	Last5Games        json.RawMessage `json:"last5Games"`
+	CareerTotals      json.RawMessage `json:"careerTotals"`
+	SeasonTotals      json.RawMessage `json:"seasonTotals"`
 }
 
 func fetchPlayer(playerID string) (*PlayerLanding, error) {
@@ -211,13 +211,13 @@ type SeriesGame struct {
 }
 
 type SeriesScheduleResponse struct {
-	Round          int             `json:"round"`
-	RoundLabel     string          `json:"roundLabel"`
-	SeriesLetter   string          `json:"seriesLetter"`
-	TopSeedTeam    SeriesSeedTeam  `json:"topSeedTeam"`
-	BottomSeedTeam SeriesSeedTeam  `json:"bottomSeedTeam"`
-	NeededToWin    int             `json:"neededToWin"`
-	Games          []SeriesGame    `json:"games"`
+	Round          int            `json:"round"`
+	RoundLabel     string         `json:"roundLabel"`
+	SeriesLetter   string         `json:"seriesLetter"`
+	TopSeedTeam    SeriesSeedTeam `json:"topSeedTeam"`
+	BottomSeedTeam SeriesSeedTeam `json:"bottomSeedTeam"`
+	NeededToWin    int            `json:"neededToWin"`
+	Games          []SeriesGame   `json:"games"`
 }
 
 func fetchPlayoffBracket() (*BracketResponse, error) {
@@ -281,15 +281,15 @@ type PeriodScoring struct {
 }
 
 type ThreeStar struct {
-	Star     int           `json:"star"`
-	PlayerID int           `json:"playerId"`
-	TeamAbbrev string      `json:"teamAbbrev"`
-	Headshot string        `json:"headshot"`
-	Name     LocalizedName `json:"name"`
-	Position string        `json:"position"`
-	Goals    int           `json:"goals"`
-	Assists  int           `json:"assists"`
-	Points   int           `json:"points"`
+	Star       int           `json:"star"`
+	PlayerID   int           `json:"playerId"`
+	TeamAbbrev string        `json:"teamAbbrev"`
+	Headshot   string        `json:"headshot"`
+	Name       LocalizedName `json:"name"`
+	Position   string        `json:"position"`
+	Goals      int           `json:"goals"`
+	Assists    int           `json:"assists"`
+	Points     int           `json:"points"`
 }
 
 type GameSummary struct {
