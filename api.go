@@ -5,10 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
-const nhlBaseURL = "https://api-web.nhle.com/v1"
+var nhlBaseURL = "https://api-web.nhle.com/v1"
 
 var httpClient = &http.Client{Timeout: 10 * time.Second}
 
@@ -58,6 +59,9 @@ type TeamStanding struct {
 	PointPctg        float64       `json:"pointPctg"`
 	RegulationWins   int           `json:"regulationWins"`
 	SeasonID         int           `json:"seasonId"`
+	DivisionSequence int           `json:"divisionSequence"`
+	WildcardSequence int           `json:"wildcardSequence"`
+	ClinchIndicator  string        `json:"clinchIndicator"`
 }
 
 type LocalizedName struct {
@@ -180,9 +184,176 @@ type BracketResponse struct {
 	Series []BracketSeries `json:"series"`
 }
 
+type CarouselSeed struct {
+	ID     int    `json:"id"`
+	Abbrev string `json:"abbrev"`
+	Wins   int    `json:"wins"`
+}
+
+type CarouselSeries struct {
+	SeriesLetter  string       `json:"seriesLetter"`
+	RoundNumber   int          `json:"roundNumber"`
+	NeededToWin   int          `json:"neededToWin"`
+	WinningTeamID int          `json:"winningTeamId"`
+	TopSeed       CarouselSeed `json:"topSeed"`
+	BottomSeed    CarouselSeed `json:"bottomSeed"`
+}
+
+type CarouselRound struct {
+	RoundNumber int              `json:"roundNumber"`
+	RoundLabel  string           `json:"roundLabel"`
+	RoundAbbrev string           `json:"roundAbbrev"`
+	Series      []CarouselSeries `json:"series"`
+}
+
 type CarouselResponse struct {
-	SeasonID     int `json:"seasonId"`
-	CurrentRound int `json:"currentRound"`
+	SeasonID     int             `json:"seasonId"`
+	CurrentRound int             `json:"currentRound"`
+	Rounds       []CarouselRound `json:"rounds"`
+}
+
+// --- Schedule & Season Status ---
+
+type ScheduleGame struct {
+	ID        int    `json:"id"`
+	GameType  int    `json:"gameType"`
+	GameState string `json:"gameState"`
+}
+
+type ScheduleDay struct {
+	Date  string         `json:"date"`
+	Games []ScheduleGame `json:"games"`
+}
+
+type ScheduleNowResponse struct {
+	GameWeek []ScheduleDay `json:"gameWeek"`
+}
+
+type SeasonStatus struct {
+	SeasonID         string `json:"seasonId"`
+	PlayoffsActive   bool   `json:"playoffsActive"`
+	BracketAvailable bool   `json:"bracketAvailable"`
+	CurrentRound     int    `json:"currentRound"`
+}
+
+func fetchScheduleNow() (*ScheduleNowResponse, error) {
+	var data ScheduleNowResponse
+	if err := nhlGet("/schedule/now", &data); err != nil {
+		return nil, err
+	}
+	return &data, nil
+}
+
+func determineSeasonStatus(sched *ScheduleNowResponse, carousel *CarouselResponse) SeasonStatus {
+	var hasRegularSeasonNow, hasPlayoffGamesNow bool
+	if sched != nil {
+		for _, day := range sched.GameWeek {
+			for _, g := range day.Games {
+				switch g.GameType {
+				case 2:
+					hasRegularSeasonNow = true
+				case 3:
+					hasPlayoffGamesNow = true
+				}
+			}
+		}
+	}
+
+	var anyPlayoffWins, finalDecided bool
+	if carousel != nil {
+		for _, round := range carousel.Rounds {
+			for _, s := range round.Series {
+				if s.TopSeed.Wins > 0 || s.BottomSeed.Wins > 0 {
+					anyPlayoffWins = true
+				}
+				roundNum := s.RoundNumber
+				if roundNum == 0 {
+					roundNum = round.RoundNumber
+				}
+				if roundNum == 4 {
+					if s.WinningTeamID > 0 || (s.NeededToWin > 0 && (s.TopSeed.Wins >= s.NeededToWin || s.BottomSeed.Wins >= s.NeededToWin)) {
+						finalDecided = true
+					}
+				}
+			}
+		}
+	}
+
+	playoffsActive := false
+	if finalDecided {
+		playoffsActive = false
+	} else if hasPlayoffGamesNow {
+		playoffsActive = true
+	} else if !hasRegularSeasonNow && carousel != nil && carousel.CurrentRound > 0 && anyPlayoffWins {
+		playoffsActive = true
+	}
+
+	bracketAvailable := playoffsActive || finalDecided
+	currentRound := 0
+	if carousel != nil && bracketAvailable {
+		currentRound = carousel.CurrentRound
+	}
+
+	seasonID := currentSeasonID()
+	if carousel != nil && carousel.SeasonID > 0 {
+		seasonID = fmt.Sprintf("%d", carousel.SeasonID)
+	}
+
+	return SeasonStatus{
+		SeasonID:         seasonID,
+		PlayoffsActive:   playoffsActive,
+		BracketAvailable: bracketAvailable,
+		CurrentRound:     currentRound,
+	}
+}
+
+var (
+	seasonStatusMu        sync.RWMutex
+	seasonStatusCache     *SeasonStatus
+	seasonStatusExpiresAt time.Time
+)
+
+const seasonStatusTTL = 5 * time.Minute
+
+func fetchSeasonStatus() (*SeasonStatus, error) {
+	seasonStatusMu.RLock()
+	if seasonStatusCache != nil && time.Now().Before(seasonStatusExpiresAt) {
+		cached := *seasonStatusCache
+		seasonStatusMu.RUnlock()
+		return &cached, nil
+	}
+	seasonStatusMu.RUnlock()
+
+	var (
+		sched       *ScheduleNowResponse
+		carousel    *CarouselResponse
+		schedErr    error
+		carouselErr error
+		wg          sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		sched, schedErr = fetchScheduleNow()
+	}()
+	go func() {
+		defer wg.Done()
+		carousel, carouselErr = fetchPlayoffCarousel()
+	}()
+	wg.Wait()
+
+	if schedErr != nil && carouselErr != nil {
+		return nil, fmt.Errorf("failed to fetch season status: schedule=%v; carousel=%v", schedErr, carouselErr)
+	}
+
+	status := determineSeasonStatus(sched, carousel)
+
+	seasonStatusMu.Lock()
+	seasonStatusCache = &status
+	seasonStatusExpiresAt = time.Now().Add(seasonStatusTTL)
+	seasonStatusMu.Unlock()
+
+	return &status, nil
 }
 
 type SeriesSeedTeam struct {

@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"html/template"
 	"io/fs"
 	"net/http"
 	"strconv"
+	"strings"
 )
 
 func handleIndex(tmplFS fs.FS) http.HandlerFunc {
@@ -29,9 +31,9 @@ func handleStandings(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleRoster(w http.ResponseWriter, r *http.Request) {
-	team := r.PathValue("team")
-	if team == "" {
-		http.Error(w, "team abbreviation required", http.StatusBadRequest)
+	team := strings.ToUpper(r.PathValue("team"))
+	if !isValidTeamAbbrev(team) {
+		http.Error(w, "valid team abbreviation required", http.StatusBadRequest)
 		return
 	}
 	data, err := fetchRoster(team)
@@ -44,8 +46,8 @@ func handleRoster(w http.ResponseWriter, r *http.Request) {
 
 func handlePlayer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if id == "" {
-		http.Error(w, "player ID required", http.StatusBadRequest)
+	if !isValidNumericID(id) {
+		http.Error(w, "valid player ID required", http.StatusBadRequest)
 		return
 	}
 	data, err := fetchPlayer(id)
@@ -54,6 +56,78 @@ func handlePlayer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, data)
+}
+
+func handleSeasonStatus(w http.ResponseWriter, r *http.Request) {
+	data, err := fetchSeasonStatus()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, data)
+}
+
+func handleTeamLines(w http.ResponseWriter, r *http.Request) {
+	team := strings.ToUpper(r.PathValue("team"))
+	if !isValidTeamAbbrev(team) {
+		http.Error(w, "valid team abbreviation required", http.StatusBadRequest)
+		return
+	}
+	raw, err := fetchTeamLines(team)
+	if err != nil {
+		if errors.Is(err, errNotFound) {
+			http.Error(w, "lines not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeRawJSON(w, raw)
+}
+
+func handleTeamCap(w http.ResponseWriter, r *http.Request) {
+	team := strings.ToUpper(r.PathValue("team"))
+	if !isValidTeamAbbrev(team) {
+		http.Error(w, "valid team abbreviation required", http.StatusBadRequest)
+		return
+	}
+	raw, err := fetchTeamCap(team)
+	if err != nil {
+		if errors.Is(err, errNotFound) {
+			http.Error(w, "team cap not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeRawJSON(w, raw)
+}
+
+func handleLeagueCap(w http.ResponseWriter, r *http.Request) {
+	raw, err := fetchLeagueCap()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeRawJSON(w, raw)
+}
+
+func handlePlayerContract(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !isValidNumericID(id) {
+		http.Error(w, "valid player ID required", http.StatusBadRequest)
+		return
+	}
+	raw, err := fetchPlayerContract(id)
+	if err != nil {
+		if errors.Is(err, errNotFound) {
+			http.Error(w, "player contract not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeRawJSON(w, raw)
 }
 
 func handlePlayoffBracket(w http.ResponseWriter, r *http.Request) {
@@ -90,8 +164,8 @@ func handlePlayoffSeries(w http.ResponseWriter, r *http.Request) {
 
 func handleGame(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if id == "" {
-		http.Error(w, "game ID required", http.StatusBadRequest)
+	if !isValidNumericID(id) {
+		http.Error(w, "valid game ID required", http.StatusBadRequest)
 		return
 	}
 	data, err := fetchGameLanding(id)
@@ -141,4 +215,9 @@ func handlePlayoffGoalieLeaders(w http.ResponseWriter, r *http.Request) {
 func writeJSON(w http.ResponseWriter, data any) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(data)
+}
+
+func writeRawJSON(w http.ResponseWriter, raw json.RawMessage) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(raw)
 }
