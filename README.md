@@ -38,3 +38,10 @@ go build -o nhl-stats .
 | **templates/index.html** | Single-page HTML shell |
 | **static/app.js** | Frontend logic — fetches data and renders standings, team, and player views |
 | **static/style.css** | Dark-themed responsive styling |
+
+## Deployment
+
+Merges to `main` automatically build and deploy to `dunnage` (`https://nhl-stats.jesco39.com`) via GitHub Actions (`.github/workflows/ci.yml`) using GCP Workload Identity Federation (OIDC), with no secrets stored in GitHub. You can also trigger a deploy manually via `workflow_dispatch` on `main`.
+
+- One-time GCP WIF/IAM setup (idempotent): `bash deploy/setup-oidc.sh`
+- Manual deploy fallback: `./deploy.sh https://nhl-stats.jesco39.com`
