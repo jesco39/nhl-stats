@@ -11,10 +11,13 @@
 set -euo pipefail
 
 PROJECT_ID="${GCP_PROJECT:-jesco39-com}"
+VM_NAME="${VM_NAME:-dunnage}"
+VM_ZONE="${VM_ZONE:-us-central1-a}"
 POOL_ID="${WIF_POOL_ID:-github-actions}"
 PROVIDER_ID="${WIF_PROVIDER_ID:-github}"
 SA_NAME="${DEPLOY_SA_NAME:-nhl-stats-deployer}"
 ROLE_ID="${DEPLOY_ROLE_ID:-nhlStatsDeployer}"
+INSTANCE_ROLE_ID="${DEPLOY_INSTANCE_ROLE_ID:-nhlStatsDeployerInstance}"
 GITHUB_REPO="${GITHUB_REPO:-jesco39/nhl-stats}"
 GITHUB_OWNER="${GITHUB_REPO%%/*}"
 DEPLOY_REF="${DEPLOY_REF:-refs/heads/main}"
@@ -23,8 +26,13 @@ PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(project
 SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
 VM_SA_EMAIL="${VM_SERVICE_ACCOUNT:-${PROJECT_NUMBER}-compute@developer.gserviceaccount.com}"
 CUSTOM_ROLE_FULL="projects/${PROJECT_ID}/roles/${ROLE_ID}"
-ROLE_PERMISSIONS="compute.instances.get,compute.instances.setMetadata,compute.projects.get,compute.zones.get"
+INSTANCE_ROLE_FULL="projects/${PROJECT_ID}/roles/${INSTANCE_ROLE_ID}"
+PROJECT_ROLE_PERMISSIONS="compute.projects.get,compute.zones.get,compute.zoneOperations.get"
+INSTANCE_ROLE_PERMISSIONS="compute.instances.get,compute.instances.setMetadata"
 ATTRIBUTE_MAPPING="google.subject=assertion.sub,attribute.actor=assertion.actor,attribute.repository=assertion.repository,attribute.repository_owner=assertion.repository_owner,attribute.ref=assertion.ref,attribute.repo_ref=assertion.repository+':'+assertion.ref"
+# Intentionally owner-scoped so the github-actions pool/provider can be reused by sibling
+# jesco39/* repos (cask, whisky, guest-stay). Impersonation of nhl-stats-deployer itself is
+# strictly restricted to jesco39/nhl-stats:refs/heads/main via roles/iam.workloadIdentityUser.
 ATTRIBUTE_CONDITION="assertion.repository_owner == '${GITHUB_OWNER}'"
 
 echo "==> Project: ${PROJECT_ID} (${PROJECT_NUMBER})"
@@ -90,20 +98,20 @@ gcloud iam service-accounts add-iam-policy-binding "$SA_EMAIL" \
     --member="$PRINCIPAL_SET" \
     --condition=None >/dev/null
 
-echo "==> Ensuring custom IAM role '${ROLE_ID}'..."
+echo "==> Ensuring project-level custom IAM role '${ROLE_ID}'..."
 if gcloud iam roles describe "$ROLE_ID" --project="$PROJECT_ID" >/dev/null 2>&1; then
     gcloud iam roles update "$ROLE_ID" \
         --project="$PROJECT_ID" \
         --title="nhl-stats Deployer" \
-        --description="Minimal Compute Engine permissions to deploy nhl-stats via gcloud scp/ssh" \
-        --permissions="$ROLE_PERMISSIONS" \
+        --description="Minimal project-level Compute read and operation-polling permissions for gcloud scp/ssh" \
+        --permissions="$PROJECT_ROLE_PERMISSIONS" \
         --stage=GA >/dev/null
 else
     gcloud iam roles create "$ROLE_ID" \
         --project="$PROJECT_ID" \
         --title="nhl-stats Deployer" \
-        --description="Minimal Compute Engine permissions to deploy nhl-stats via gcloud scp/ssh" \
-        --permissions="$ROLE_PERMISSIONS" \
+        --description="Minimal project-level Compute read and operation-polling permissions for gcloud scp/ssh" \
+        --permissions="$PROJECT_ROLE_PERMISSIONS" \
         --stage=GA >/dev/null
 fi
 
@@ -111,6 +119,31 @@ echo "==> Binding ${CUSTOM_ROLE_FULL} to ${SA_EMAIL} on project ${PROJECT_ID}...
 gcloud projects add-iam-policy-binding "$PROJECT_ID" \
     --member="serviceAccount:${SA_EMAIL}" \
     --role="$CUSTOM_ROLE_FULL" \
+    --condition=None >/dev/null
+
+echo "==> Ensuring instance-level custom IAM role '${INSTANCE_ROLE_ID}'..."
+if gcloud iam roles describe "$INSTANCE_ROLE_ID" --project="$PROJECT_ID" >/dev/null 2>&1; then
+    gcloud iam roles update "$INSTANCE_ROLE_ID" \
+        --project="$PROJECT_ID" \
+        --title="nhl-stats Deployer (Instance)" \
+        --description="Minimal instance-level Compute permissions to inject ephemeral SSH keys on dunnage" \
+        --permissions="$INSTANCE_ROLE_PERMISSIONS" \
+        --stage=GA >/dev/null
+else
+    gcloud iam roles create "$INSTANCE_ROLE_ID" \
+        --project="$PROJECT_ID" \
+        --title="nhl-stats Deployer (Instance)" \
+        --description="Minimal instance-level Compute permissions to inject ephemeral SSH keys on dunnage" \
+        --permissions="$INSTANCE_ROLE_PERMISSIONS" \
+        --stage=GA >/dev/null
+fi
+
+echo "==> Binding ${INSTANCE_ROLE_FULL} to ${SA_EMAIL} on instance ${VM_NAME} (${VM_ZONE})..."
+gcloud compute instances add-iam-policy-binding "$VM_NAME" \
+    --zone="$VM_ZONE" \
+    --project="$PROJECT_ID" \
+    --member="serviceAccount:${SA_EMAIL}" \
+    --role="$INSTANCE_ROLE_FULL" \
     --condition=None >/dev/null
 
 echo "==> Binding roles/iam.serviceAccountUser on ${VM_SA_EMAIL} to ${SA_EMAIL}..."

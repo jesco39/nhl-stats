@@ -84,14 +84,14 @@ jobs:
             --zone=us-central1-a \
             --project=jesco39-com \
             --ssh-key-expire-after=5m \
-            nhl-stats-linux nhl-stats-deploy@dunnage:/tmp/nhl-stats
+            nhl-stats-linux nhl-stats-deploy@dunnage:nhl-stats-linux
 
           gcloud compute ssh --quiet \
             --zone=us-central1-a \
             --project=jesco39-com \
             --ssh-key-expire-after=5m \
             nhl-stats-deploy@dunnage \
-            --command="sudo install -o nhl-stats -g nhl-stats -m 0755 /tmp/nhl-stats /opt/nhl-stats/nhl-stats && rm -f /tmp/nhl-stats && sudo systemctl restart nhl-stats && sudo systemctl is-active --quiet nhl-stats"
+            --command="sudo install -o nhl-stats -g nhl-stats -m 0755 ~/nhl-stats-linux /opt/nhl-stats/nhl-stats && rm -f ~/nhl-stats-linux && sudo systemctl restart nhl-stats && sudo systemctl is-active --quiet nhl-stats"
 
       - name: Health check
         run: |
