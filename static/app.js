@@ -879,7 +879,7 @@ async function loadTeam(abbrev, teamName, teamLogo, initialTab = 'lines') {
         .finally(() => {
             if (token !== navToken) return;
             currentTeamData.linesLoading = false;
-            if (!currentTeamData.rosterLoading && !rosterFailed) {
+            if (!currentTeamData.rosterLoading && !rosterFailed && currentTeamTab === 'lines') {
                 renderTeamViewSafe();
             }
         });
@@ -2165,6 +2165,8 @@ function appendSeasonHistoryTable(container, title, seasons, isGoalie, isPlayoff
 async function loadBracket() {
     const token = nextNavToken();
     currentTeam = null;
+    currentSeries = null;
+    currentGame = null;
     setBreadcrumb([]);
     showView('bracket');
     showLoading(true);
@@ -2627,6 +2629,7 @@ function renderLeaderboards(container, opts = {}) {
         { url: `/api/playoff-leaders/goalies?category=savePctg&limit=${limit}`, label: 'Save %', fmt: v => (v * 100).toFixed(1) + '%' },
     ];
 
+    const seriesSnapshot = currentSeries;
     categories.forEach(cat => {
         const card = document.createElement('div');
         card.className = 'leaderboard-card';
@@ -2659,10 +2662,10 @@ function renderLeaderboards(container, opts = {}) {
                     <div class="leaderboard-entry-value">${escapeHtml(cat.fmt(p.value))}</div>
                 `;
                 if (p.id) {
-                    const backCrumbs = currentSeries
+                    const backCrumbs = seriesSnapshot
                         ? [{ label: 'Playoffs', onClick: loadBracket },
-                           { label: `${currentSeries.topTeam.abbrev} vs ${currentSeries.botTeam.abbrev}`,
-                             onClick: () => loadSeries(currentSeries.letter, currentSeries.topTeam, currentSeries.botTeam) }]
+                           { label: `${seriesSnapshot.topTeam.abbrev} vs ${seriesSnapshot.botTeam.abbrev}`,
+                             onClick: () => loadSeries(seriesSnapshot.letter, seriesSnapshot.topTeam, seriesSnapshot.botTeam) }]
                         : [{ label: 'Playoffs', onClick: loadBracket }];
                     entry.onclick = () => loadPlayer(p.id, name, backCrumbs);
                 }
