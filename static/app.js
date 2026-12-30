@@ -4,10 +4,15 @@ let standingsCache = [];
 let leagueCapCache = null;
 let leagueCapSort = { key: 'rosterCapHit', dir: 'desc' };
 let currentTeam = null;      // { abbrev, teamName, teamLogo }
-let currentTeamData = null;  // { roster, lines, cap, rosterById, contractById, ltirById }
+let currentTeamData = null;  // { roster, lines, cap, linesLoading, capLoading, rosterById, contractById, ltirById }
 let currentTeamTab = 'lines';
 let currentSeries = null;    // { letter, topTeam, botTeam }
 let currentGame = null;      // { gameId, gameNumber, away, home }
+let navToken = 0;
+
+function nextNavToken() {
+    return ++navToken;
+}
 
 document.addEventListener('DOMContentLoaded', async () => {
     try {
@@ -271,28 +276,93 @@ function formatDate(dateStr) {
     return parsed.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-function formatClauses(clauses) {
-    if (!Array.isArray(clauses) || clauses.length === 0) return [];
-    const seen = new Set();
-    const out = [];
+function classifyClauses(clauses, activeSeason) {
+    if (!Array.isArray(clauses) || clauses.length === 0) return { active: [], future: [] };
+    const season = activeSeason ? Number(activeSeason) : null;
+    const activeSeen = new Set();
+    const futureSeen = new Set();
+    const active = [];
+    const future = [];
+
     clauses.forEach(c => {
-        if (!c || !c.kind) return;
+        if (!c || typeof c.kind !== 'string' || !c.kind) return;
+        const from = c.fromSeason != null ? Number(c.fromSeason) : null;
+        const to = c.toSeason != null ? Number(c.toSeason) : null;
+
         let label = c.kind;
         if (c.listSize) {
             label = `${c.kind} (${c.listSize}-team)`;
         }
-        if (!seen.has(label)) {
-            seen.add(label);
-            out.push(label);
+
+        if (season !== null) {
+            if (to !== null && to < season) {
+                return; // expired clause
+            }
+            if (from !== null && from > season) {
+                const futureLabel = `${label} (${formatSeason(from)})`;
+                if (!futureSeen.has(futureLabel)) {
+                    futureSeen.add(futureLabel);
+                    future.push(futureLabel);
+                }
+                return;
+            }
+        }
+
+        if (!activeSeen.has(label)) {
+            activeSeen.add(label);
+            active.push(label);
         }
     });
-    return out;
+    return { active, future };
 }
 
-function renderClauseBadges(clauses) {
-    const list = formatClauses(clauses);
+function formatClauses(clauses, activeSeason) {
+    return classifyClauses(clauses, activeSeason).active;
+}
+
+function renderClauseBadges(clauses, activeSeason) {
+    const list = formatClauses(clauses, activeSeason);
     if (list.length === 0) return '<span class="muted">—</span>';
     return list.map(lbl => `<span class="badge clause-badge">${escapeHtml(lbl)}</span>`).join('');
+}
+
+function computeCapUsed(ceiling, rosterCapHit, deadCapTotal, offRosterCapHit, capSpaceEstimate) {
+    if (ceiling && capSpaceEstimate !== null && capSpaceEstimate !== undefined) {
+        return Number(ceiling) - Number(capSpaceEstimate);
+    }
+    return (Number(rosterCapHit) || 0) + (Number(deadCapTotal) || 0) + (Number(offRosterCapHit) || 0);
+}
+
+function assignForwardSlots(players) {
+    const slots = [null, null, null]; // [LW, C, RW]
+    const unassigned = [];
+
+    (players || []).forEach(p => {
+        if (!p || !p.id) return;
+        const pos = String(p.position || '').toUpperCase();
+        if (pos === 'C' && !slots[1]) {
+            slots[1] = p;
+        } else if ((pos === 'L' || pos === 'LW') && !slots[0]) {
+            slots[0] = p;
+        } else if ((pos === 'R' || pos === 'RW') && !slots[2]) {
+            slots[2] = p;
+        } else {
+            unassigned.push(p);
+        }
+    });
+
+    unassigned.forEach(p => {
+        const pos = String(p.position || '').toUpperCase();
+        const order = (pos === 'L' || pos === 'LW' || pos === 'R' || pos === 'RW')
+            ? [0, 2, 1]
+            : [1, 0, 2];
+        const openIdx = order.find(i => !slots[i]);
+        if (openIdx !== undefined) {
+            slots[openIdx] = p;
+        }
+    });
+
+    return slots;
 }
 
 function formatExpiry(contract) {
@@ -312,7 +382,8 @@ function formatEstimateNote(note) {
         no_recapture: 'excludes recapture penalties',
         partial_coverage: 'partial contract coverage',
     };
-    return map[note] || note.replace(/_/g, ' ');
+    const key = typeof note === 'string' ? note : String(note || '');
+    return map[key] || key.replace(/_/g, ' ');
 }
 
 function positionLabel(code) {
@@ -380,18 +451,22 @@ function buildCapBarHtml(used, ceiling, floor, large = false) {
 // --- Standings ---
 
 async function loadStandings() {
+    const token = nextNavToken();
     setBreadcrumb([]);
     showView('standings');
     showLoading(true);
     try {
         const data = await apiFetch('/api/standings');
+        if (token !== navToken) return;
         standingsCache = data.standings || [];
         renderStandings(standingsCache);
     } catch (e) {
+        if (token !== navToken) return;
         document.getElementById('standings-content').innerHTML =
             `<p class="loading">Failed to load standings: ${escapeHtml(e.message)}</p>`;
+    } finally {
+        if (token === navToken) showLoading(false);
     }
-    showLoading(false);
 }
 
 function renderStandings(standings) {
@@ -515,6 +590,7 @@ function renderStandings(standings) {
 // --- League Salary Cap Overview ---
 
 async function loadCapOverview() {
+    const token = nextNavToken();
     setBreadcrumb([]);
     showView('cap');
     showLoading(true);
@@ -525,6 +601,7 @@ async function loadCapOverview() {
             : Promise.resolve(null);
 
         const [capRes, standRes] = await Promise.allSettled([capPromise, standingsPromise]);
+        if (token !== navToken) return;
         if (standRes.status === 'fulfilled' && standRes.value?.standings) {
             standingsCache = standRes.value.standings;
         }
@@ -534,10 +611,12 @@ async function loadCapOverview() {
         leagueCapCache = capRes.value?.data || null;
         renderCapOverview();
     } catch (e) {
+        if (token !== navToken) return;
         document.getElementById('cap-content').innerHTML =
             `<p class="loading">Failed to load salary cap overview: ${escapeHtml(e.message)}</p>`;
+    } finally {
+        if (token === navToken) showLoading(false);
     }
-    showLoading(false);
 }
 
 function sortLeagueTeams(teams) {
@@ -666,6 +745,7 @@ function renderCapOverview() {
 
     const tbody = document.createElement('tbody');
     const sorted = sortLeagueTeams(leagueCapCache.teams);
+    let anyPartial = false;
 
     sorted.forEach((t, i) => {
         const abbrev = t.team;
@@ -673,12 +753,20 @@ function renderCapOverview() {
         const name = st?.teamName?.default || abbrev;
         const logo = teamLogoUrl(abbrev);
         const ltirTotal = t.ltir?.capHitTotal || 0;
+        const offRosterLTIR = t.ltir?.offRosterCapHit || 0;
         const space = t.capSpaceEstimate;
         const spaceClass = space == null ? 'muted' : (space < 0 ? 'cap-space-neg' : 'cap-space-pos');
-        const usedTotal = (t.rosterCapHit || 0) + (t.deadCapTotal || 0);
+        const usedTotal = computeCapUsed(ceiling, t.rosterCapHit, t.deadCapTotal, offRosterLTIR, space);
         const pct = ceiling ? ((usedTotal / ceiling) * 100).toFixed(1) : null;
         const ufa = t.expiring?.ufa ?? 0;
         const rfa = t.expiring?.rfa ?? 0;
+        const isPartial = t.rosterWithFigure != null && t.rosterCount != null && t.rosterWithFigure < t.rosterCount;
+        if (isPartial) anyPartial = true;
+
+        const rosterCellHtml = isPartial
+            ? `${t.rosterCount} <span class="partial-tag" title="Only ${t.rosterWithFigure} of ${t.rosterCount} roster players have known cap figures">(${t.rosterWithFigure} priced)</span>`
+            : `${t.rosterCount ?? '—'}`;
+        const spaceText = `${formatCapShort(space)}${isPartial && space != null ? '*' : ''}`;
 
         const tr = document.createElement('tr');
         tr.innerHTML = `
@@ -689,11 +777,11 @@ function renderCapOverview() {
                     <span class="team-name-link">${escapeHtml(name)}</span>
                 </div>
             </td>
-            <td>${t.rosterCount ?? '—'}</td>
+            <td>${rosterCellHtml}</td>
             <td class="right">${escapeHtml(formatCapShort(t.rosterCapHit))}</td>
             <td class="right ${t.deadCapTotal ? '' : 'muted'}">${t.deadCapTotal ? escapeHtml(formatCapShort(t.deadCapTotal)) : '—'}</td>
             <td class="right ${ltirTotal ? '' : 'muted'}">${ltirTotal ? escapeHtml(formatCapShort(ltirTotal)) : '—'}</td>
-            <td class="right ${spaceClass}">${escapeHtml(formatCapShort(space))}</td>
+            <td class="right ${spaceClass}" ${isPartial ? `title="Partial coverage: ${t.rosterWithFigure} of ${t.rosterCount} roster players priced; cap space may be overstated"` : ''}>${escapeHtml(spaceText)}</td>
             <td class="cap-bar-cell">
                 ${buildCapBarHtml(usedTotal, ceiling, floor)}
                 <div class="cap-bar-pct">${pct !== null ? `${pct}%` : '—'}</div>
@@ -713,17 +801,31 @@ function renderCapOverview() {
 
     const note = document.createElement('p');
     note.className = 'estimate-note';
-    note.textContent = 'Cap space estimates reflect active roster cap hits and known dead cap against the season ceiling. Click any team to view line combinations and contract details.';
+    note.textContent = anyPartial
+        ? '* Partial contract coverage (missing figures overstate cap space). Cap usage includes active roster cap hit, known dead cap, and off-roster LTIR against the season ceiling; estimates exclude performance bonus overages and recapture.'
+        : 'Cap usage includes active roster cap hit, known dead cap, and off-roster LTIR against the season ceiling; estimates exclude performance bonus overages and recapture.';
     container.appendChild(note);
 }
 
 // --- Team View (Depth Chart, Roster, Salary Cap Tabs) ---
 
 async function loadTeam(abbrev, teamName, teamLogo, initialTab = 'lines') {
+    const token = nextNavToken();
     const resolvedLogo = teamLogo || teamLogoUrl(abbrev);
     const resolvedName = teamName || teamFromStandings(abbrev)?.teamName?.default || abbrev;
     currentTeam = { abbrev, teamName: resolvedName, teamLogo: resolvedLogo };
     currentTeamTab = initialTab;
+    currentTeamData = {
+        roster: null,
+        lines: null,
+        cap: null,
+        linesLoading: true,
+        capLoading: true,
+        rosterById: new Map(),
+        contractById: new Map(),
+        ltirById: new Map(),
+    };
+
     applyTeamTheme(abbrev);
     setBreadcrumb([{ label: resolvedName }]);
     showView('team');
@@ -732,48 +834,104 @@ async function loadTeam(abbrev, teamName, teamLogo, initialTab = 'lines') {
     document.getElementById('team-tabs').innerHTML = '';
     document.getElementById('team-tab-content').innerHTML = '';
 
-    const [rosterRes, linesRes, capRes] = await Promise.allSettled([
-        apiFetch(`/api/roster/${encodeURIComponent(abbrev)}`),
-        apiFetchOptional(`/api/team/${encodeURIComponent(abbrev)}/lines`),
-        apiFetchOptional(`/api/team/${encodeURIComponent(abbrev)}/cap`),
-    ]);
+    const rosterPromise = apiFetch(`/api/roster/${encodeURIComponent(abbrev)}`);
+    const linesPromise = apiFetchOptional(`/api/team/${encodeURIComponent(abbrev)}/lines`);
+    const capPromise = apiFetchOptional(`/api/team/${encodeURIComponent(abbrev)}/cap`);
 
-    const roster = rosterRes.status === 'fulfilled' ? rosterRes.value : null;
-    const lines = linesRes.status === 'fulfilled' ? linesRes.value?.data || null : null;
-    const cap = capRes.status === 'fulfilled' ? capRes.value?.data || null : null;
-
-    if (!roster && !lines && !cap) {
-        document.getElementById('team-tab-content').innerHTML =
-            `<p class="loading">Failed to load team data for ${escapeHtml(resolvedName)}.</p>`;
-        showLoading(false);
-        return;
-    }
-
-    const rosterById = new Map();
-    if (roster) {
+    let rosterFailed = false;
+    try {
+        const roster = await rosterPromise;
+        if (token !== navToken) return;
+        const rosterById = new Map();
         [...(roster.forwards || []), ...(roster.defensemen || []), ...(roster.goalies || [])].forEach(p => {
             if (p && p.id) rosterById.set(p.id, p);
         });
+        currentTeamData.roster = roster;
+        currentTeamData.rosterById = rosterById;
+        renderTeamViewSafe();
+    } catch (e) {
+        if (token !== navToken) return;
+        rosterFailed = true;
+    } finally {
+        if (token === navToken && !rosterFailed) {
+            showLoading(false);
+        }
     }
 
-    const contractById = new Map();
-    if (cap && Array.isArray(cap.contracts)) {
-        cap.contracts.forEach(c => {
-            if (c?.player?.id && (!contractById.has(c.player.id) || c.onRoster)) {
-                contractById.set(c.player.id, c);
+    // Hydrate EyeWall lines independently without blocking NHL roster
+    const linesTask = linesPromise
+        .then(res => {
+            if (token !== navToken) return;
+            currentTeamData.lines = res?.data || null;
+        })
+        .catch(() => {
+            if (token !== navToken) return;
+            currentTeamData.lines = null;
+        })
+        .finally(() => {
+            if (token !== navToken) return;
+            currentTeamData.linesLoading = false;
+            if (!rosterFailed || currentTeamData.lines || currentTeamData.cap) {
+                showLoading(false);
+                renderTeamViewSafe();
             }
         });
+
+    // Hydrate EyeWall cap independently without blocking NHL roster
+    const capTask = capPromise
+        .then(res => {
+            if (token !== navToken) return;
+            const cap = res?.data || null;
+            currentTeamData.cap = cap;
+            const contractById = new Map();
+            if (cap && Array.isArray(cap.contracts)) {
+                cap.contracts.forEach(c => {
+                    if (c?.player?.id && (!contractById.has(c.player.id) || c.onRoster)) {
+                        contractById.set(c.player.id, c);
+                    }
+                });
+            }
+            const ltirById = new Map();
+            const ltirPlayers = cap?.summary?.ltir?.players || [];
+            ltirPlayers.forEach(lp => {
+                if (lp?.player?.id) ltirById.set(lp.player.id, lp);
+            });
+            currentTeamData.contractById = contractById;
+            currentTeamData.ltirById = ltirById;
+        })
+        .catch(() => {
+            if (token !== navToken) return;
+            currentTeamData.cap = null;
+        })
+        .finally(() => {
+            if (token !== navToken) return;
+            currentTeamData.capLoading = false;
+            if (!rosterFailed || currentTeamData.lines || currentTeamData.cap) {
+                showLoading(false);
+                renderTeamViewSafe();
+            }
+        });
+
+    if (rosterFailed) {
+        await Promise.allSettled([linesTask, capTask]);
+        if (token !== navToken) return;
+        showLoading(false);
+        if (!currentTeamData.lines && !currentTeamData.cap) {
+            document.getElementById('team-tab-content').innerHTML =
+                `<p class="loading">Failed to load team data for ${escapeHtml(resolvedName)}.</p>`;
+        }
     }
+}
 
-    const ltirById = new Map();
-    const ltirPlayers = cap?.summary?.ltir?.players || [];
-    ltirPlayers.forEach(lp => {
-        if (lp?.player?.id) ltirById.set(lp.player.id, lp);
-    });
-
-    currentTeamData = { roster, lines, cap, rosterById, contractById, ltirById };
-    renderTeamView();
-    showLoading(false);
+function renderTeamViewSafe() {
+    try {
+        renderTeamView();
+    } catch (e) {
+        const content = document.getElementById('team-tab-content');
+        if (content) {
+            content.innerHTML = `<div class="empty-state-card"><p>Unable to render this view: ${escapeHtml(e.message)}</p></div>`;
+        }
+    }
 }
 
 function renderTeamView() {
@@ -798,9 +956,10 @@ function renderTeamView() {
         const s = cap.summary;
         const ceiling = s.capLimits?.ceiling || 0;
         const floor = s.capLimits?.floor || 0;
-        const used = (s.rosterCapHit || 0) + (s.deadCapTotal || 0);
         const space = s.capSpaceEstimate;
+        const used = computeCapUsed(ceiling, s.rosterCapHit, s.deadCapTotal, s.ltir?.offRosterCapHit, space);
         const spaceCls = space == null ? 'muted' : (space < 0 ? 'cap-space-neg' : 'cap-space-pos');
+        const isPartial = s.rosterWithFigure != null && s.rosterCount != null && s.rosterWithFigure < s.rosterCount;
 
         capSnapshotHtml = `
             <div class="team-cap-snapshot">
@@ -810,8 +969,8 @@ function renderTeamView() {
                 </div>
                 ${buildCapBarHtml(used, ceiling, floor)}
                 <div class="team-cap-snapshot-footer">
-                    <span>Cap Space</span>
-                    <span class="${spaceCls}">${escapeHtml(formatCapShort(space))}</span>
+                    <span>Cap Space${isPartial ? ` (${s.rosterWithFigure}/${s.rosterCount} priced)` : ''}</span>
+                    <span class="${spaceCls}">${escapeHtml(formatCapShort(space))}${isPartial && space != null ? '*' : ''}</span>
                 </div>
             </div>
         `;
@@ -845,7 +1004,7 @@ function renderTeamView() {
         btn.textContent = t.label;
         btn.onclick = () => {
             currentTeamTab = t.id;
-            renderTeamView();
+            renderTeamViewSafe();
         };
         tabsEl.appendChild(btn);
     });
@@ -899,9 +1058,14 @@ function buildDepthCard(player, slotPos) {
 }
 
 function renderDepthChartTab(container) {
-    const { roster, lines, contractById, ltirById } = currentTeamData;
+    const { roster, lines, linesLoading, contractById, ltirById } = currentTeamData;
     const forwardLines = lines?.forwardLines || [];
     const defensePairs = lines?.defensePairs || [];
+
+    if (linesLoading) {
+        container.innerHTML = `<div class="inline-loading"><div class="loading-spinner" aria-hidden="true"></div><span>Loading projected lines...</span></div>`;
+        return;
+    }
 
     if (!lines || (forwardLines.length === 0 && defensePairs.length === 0)) {
         const empty = document.createElement('div');
@@ -912,7 +1076,7 @@ function renderDepthChartTab(container) {
         `;
         empty.querySelector('button').onclick = () => {
             currentTeamTab = 'roster';
-            renderTeamView();
+            renderTeamViewSafe();
         };
         container.appendChild(empty);
         return;
@@ -928,7 +1092,7 @@ function renderDepthChartTab(container) {
 
     const usedIds = new Set();
 
-    // Forward Lines (LW | C | RW side-by-side)
+    // Forward Lines (LW | C | RW side-by-side, placed by natural position)
     if (forwardLines.length > 0) {
         const section = document.createElement('div');
         section.className = 'line-section';
@@ -956,8 +1120,9 @@ function renderDepthChartTab(container) {
                 const slots = document.createElement('div');
                 slots.className = 'line-slots forwards';
 
+                const assigned = assignForwardSlots(line.players || []);
                 for (let i = 0; i < 3; i++) {
-                    const p = (line.players || [])[i];
+                    const p = assigned[i];
                     if (p && p.id) {
                         usedIds.add(p.id);
                         slots.appendChild(buildDepthCard(p, slotLabels[i]));
@@ -1024,8 +1189,11 @@ function renderDepthChartTab(container) {
         formation.appendChild(section);
     }
 
-    // Goalies (side-by-side in the crease)
+    // Goalies (healthy before LTIR; only healthy goalies receive G1/G2 roles)
     const goalies = (roster?.goalies || []).slice().sort((a, b) => {
+        const la = ltirById.has(a.id) ? 1 : 0;
+        const lb = ltirById.has(b.id) ? 1 : 0;
+        if (la !== lb) return la - lb;
         const ca = contractById.get(a.id)?.capHit ?? -1;
         const cb = contractById.get(b.id)?.capHit ?? -1;
         if (cb !== ca) return cb - ca;
@@ -1040,9 +1208,15 @@ function renderDepthChartTab(container) {
         gWrap.className = 'goalies-wrap';
         const slots = document.createElement('div');
         slots.className = 'line-slots goalies';
-        goalies.forEach((g, idx) => {
+        let healthyIdx = 0;
+        goalies.forEach(g => {
             usedIds.add(g.id);
-            const role = idx === 0 ? 'G1' : idx === 1 ? 'G2' : 'G';
+            const isLTIR = ltirById.has(g.id);
+            let role = 'G';
+            if (!isLTIR) {
+                role = healthyIdx === 0 ? 'G1' : healthyIdx === 1 ? 'G2' : 'G';
+                healthyIdx++;
+            }
             slots.appendChild(buildDepthCard({
                 id: g.id,
                 name: `${g.firstName.default} ${g.lastName.default}`,
@@ -1165,7 +1339,11 @@ function renderRosterTab(container) {
 }
 
 function renderTeamCapTab(container) {
-    const { cap } = currentTeamData;
+    const { cap, capLoading } = currentTeamData;
+    if (capLoading) {
+        container.innerHTML = `<div class="inline-loading"><div class="loading-spinner" aria-hidden="true"></div><span>Loading salary cap...</span></div>`;
+        return;
+    }
     if (!cap || !cap.summary) {
         container.innerHTML = `<div class="empty-state-card"><p>Salary cap data is currently unavailable for this team.</p></div>`;
         return;
@@ -1174,12 +1352,14 @@ function renderTeamCapTab(container) {
     const s = cap.summary;
     const ceiling = s.capLimits?.ceiling || 0;
     const floor = s.capLimits?.floor || 0;
-    const usedTotal = (s.rosterCapHit || 0) + (s.deadCapTotal || 0);
     const space = s.capSpaceEstimate;
+    const ltir = s.ltir || { players: [], capHitTotal: 0, offRosterCapHit: 0 };
+    const offRosterLTIR = ltir.offRosterCapHit || 0;
+    const usedTotal = computeCapUsed(ceiling, s.rosterCapHit, s.deadCapTotal, offRosterLTIR, space);
     const spaceCls = space == null ? '' : (space < 0 ? 'cap-space-neg' : 'cap-space-pos');
-    const ltir = s.ltir || { players: [], capHitTotal: 0 };
     const ltirPlayers = ltir.players || [];
     const deadCap = cap.deadCap || [];
+    const isPartial = s.rosterWithFigure != null && s.rosterCount != null && s.rosterWithFigure < s.rosterCount;
 
     // Summary scoreboard cards
     const summaryGrid = document.createElement('div');
@@ -1192,9 +1372,12 @@ function renderTeamCapTab(container) {
     if (ltir.capHitTotal) {
         cards.push({ label: 'LTIR Pool', value: formatCapShort(ltir.capHitTotal), cls: 'accent-red' });
     }
+    if (offRosterLTIR > 0) {
+        cards.push({ label: 'LTIR Off-Roster', value: formatCapShort(offRosterLTIR), cls: 'accent-red' });
+    }
     cards.push({
-        label: 'Cap Space Est.',
-        value: formatCapShort(space),
+        label: isPartial ? 'Cap Space Est.*' : 'Cap Space Est.',
+        value: `${formatCapShort(space)}${isPartial && space != null ? '*' : ''}`,
         cls: space != null && space < 0 ? 'accent-red' : 'accent-green',
         valCls: spaceCls,
     });
@@ -1237,7 +1420,7 @@ function renderTeamCapTab(container) {
     const activeSection = document.createElement('div');
     activeSection.className = 'stats-section';
     activeSection.innerHTML = `<h3>Active Roster Contracts (${activeContracts.length})</h3>`;
-    activeSection.appendChild(buildContractsTable(activeContracts, ceiling));
+    activeSection.appendChild(buildContractsTable(activeContracts, ceiling, cap.season));
     container.appendChild(activeSection);
 
     // LTIR Table
@@ -1326,8 +1509,15 @@ function renderTeamCapTab(container) {
         const details = document.createElement('details');
         details.className = 'non-roster-details';
         details.innerHTML = `<summary>Off-Roster &amp; Reserve Contracts (${offRosterContracts.length})</summary>`;
-        details.appendChild(buildContractsTable(offRosterContracts, ceiling));
+        details.appendChild(buildContractsTable(offRosterContracts, ceiling, cap.season));
         container.appendChild(details);
+    }
+
+    if (isPartial) {
+        const partialNote = document.createElement('p');
+        partialNote.className = 'estimate-note';
+        partialNote.innerHTML = `<span class="partial-tag">Partial</span> * Only ${s.rosterWithFigure} of ${s.rosterCount} roster players have known cap figures — cap space may be overstated.`;
+        container.appendChild(partialNote);
     }
 
     if (Array.isArray(s.estimateNotes) && s.estimateNotes.length > 0) {
@@ -1345,7 +1535,7 @@ function sortByCapHitDesc(a, b) {
     return (a.player?.name || '').localeCompare(b.player?.name || '');
 }
 
-function buildContractsTable(contracts, ceiling) {
+function buildContractsTable(contracts, ceiling, activeSeason) {
     const scroll = document.createElement('div');
     scroll.className = 'table-scroll';
     const table = document.createElement('table');
@@ -1385,7 +1575,7 @@ function buildContractsTable(contracts, ceiling) {
             <td>${c.termYears != null ? `${c.termYears} yr` : '—'}</td>
             <td>${c.yearsLeft != null ? c.yearsLeft : '—'}</td>
             <td>${formatExpiry(c)}</td>
-            <td>${renderClauseBadges(c.clauses)}</td>
+            <td>${renderClauseBadges(c.clauses, activeSeason)}</td>
         `;
         if (pid) {
             tr.querySelector('.player-link').onclick = () => loadPlayer(pid, pName);
@@ -1400,6 +1590,7 @@ function buildContractsTable(contracts, ceiling) {
 // --- Player Detail ---
 
 async function loadPlayer(playerId, playerName, backCrumbs) {
+    const token = nextNavToken();
     const crumbs = backCrumbs || (currentTeam
         ? [{ label: currentTeam.teamName, onClick: () => loadTeam(currentTeam.abbrev, currentTeam.teamName, currentTeam.teamLogo, currentTeamTab) }]
         : []);
@@ -1414,36 +1605,68 @@ async function loadPlayer(playerId, playerName, backCrumbs) {
     document.getElementById('player-header').innerHTML = '';
     document.getElementById('player-stats').innerHTML = '';
 
-    const [playerRes, contractRes] = await Promise.allSettled([
-        apiFetch(`/api/player/${encodeURIComponent(playerId)}`),
-        apiFetchOptional(`/api/player/${encodeURIComponent(playerId)}/contract`),
-    ]);
+    const playerPromise = apiFetch(`/api/player/${encodeURIComponent(playerId)}`);
+    const contractPromise = apiFetchOptional(`/api/player/${encodeURIComponent(playerId)}/contract`);
 
-    if (playerRes.status !== 'fulfilled') {
+    let playerLoaded = false;
+    try {
+        const playerData = await playerPromise;
+        if (token !== navToken) return;
+        applyTeamTheme(playerData?.currentTeamAbbrev || currentTeam?.abbrev);
+        renderPlayer(playerData, null);
+        playerLoaded = true;
+    } catch (e) {
+        if (token !== navToken) return;
         document.getElementById('player-stats').innerHTML =
-            `<p class="loading">Failed to load player: ${escapeHtml(playerRes.reason?.message || 'error')}</p>`;
-        showLoading(false);
-        return;
+            `<p class="loading">Failed to load player: ${escapeHtml(e.message || 'error')}</p>`;
+    } finally {
+        if (token === navToken) showLoading(false);
     }
 
-    const contractData = contractRes.status === 'fulfilled' ? contractRes.value?.data || null : null;
-    applyTeamTheme(playerRes.value?.currentTeamAbbrev || currentTeam?.abbrev);
-    renderPlayer(playerRes.value, contractData);
-    showLoading(false);
+    if (!playerLoaded) return;
+
+    // Hydrate EyeWall contract data asynchronously without blocking NHL stats
+    try {
+        const contractRes = await contractPromise;
+        if (token !== navToken) return;
+        const contractData = contractRes?.data || null;
+        if (contractData?.current) {
+            injectPlayerContract(contractData);
+        }
+    } catch (e) {
+        // Leave NHL player view intact if contract API fails or has unexpected shape
+    }
+}
+
+function injectPlayerContract(contractData) {
+    const currentContract = contractData?.current;
+    if (!currentContract) return;
+
+    try {
+        const badgeSlot = document.getElementById('player-hero-contract-slot');
+        if (badgeSlot && currentContract.capHit != null) {
+            const expYr = formatSeasonEndYear(currentContract.endSeason);
+            const expTxt = currentContract.expiryType
+                ? ` &middot; ${escapeHtml(currentContract.expiryType)}${expYr ? ` ${escapeHtml(expYr)}` : ''}`
+                : '';
+            badgeSlot.innerHTML = `<span class="cap-pill">Cap Hit: ${escapeHtml(formatCapShort(currentContract.capHit))}${expTxt}</span>`;
+        }
+
+        const sectionSlot = document.getElementById('player-contract-slot');
+        if (sectionSlot) {
+            sectionSlot.innerHTML = '';
+            renderPlayerContractSection(sectionSlot, contractData);
+        }
+    } catch (e) {
+        const sectionSlot = document.getElementById('player-contract-slot');
+        if (sectionSlot) sectionSlot.innerHTML = '';
+    }
 }
 
 function renderPlayer(p, contractData) {
     const name = `${p.firstName.default} ${p.lastName.default}`;
     const pos = positionLabel(p.position);
     const heroImg = p.heroImage || '';
-    const currentContract = contractData?.current || null;
-
-    let contractHeroBadge = '';
-    if (currentContract && currentContract.capHit != null) {
-        const expYr = formatSeasonEndYear(currentContract.endSeason);
-        const expTxt = currentContract.expiryType ? ` &middot; ${escapeHtml(currentContract.expiryType)}${expYr ? ` ${escapeHtml(expYr)}` : ''}` : '';
-        contractHeroBadge = `<span class="cap-pill">Cap Hit: ${escapeHtml(formatCapShort(currentContract.capHit))}${expTxt}</span>`;
-    }
 
     const header = document.getElementById('player-header');
     header.innerHTML = `
@@ -1460,7 +1683,7 @@ function renderPlayer(p, contractData) {
                         ${p.weightInPounds ? `<span>${p.weightInPounds} lbs</span>` : ''}
                         ${p.birthDate ? `<span>Born: ${escapeHtml(p.birthDate)}</span>` : ''}
                         ${p.birthCity ? `<span>${escapeHtml(p.birthCity.default)}, ${escapeHtml(p.birthCountry)}</span>` : ''}
-                        ${contractHeroBadge}
+                        <span id="player-hero-contract-slot"></span>
                     </div>
                 </div>
             </div>
@@ -1469,6 +1692,9 @@ function renderPlayer(p, contractData) {
 
     const statsContainer = document.getElementById('player-stats');
     statsContainer.innerHTML = '';
+
+    const contractSlot = document.createElement('div');
+    contractSlot.id = 'player-contract-slot';
 
     // Current season stats
     if (p.featuredStats) {
@@ -1499,10 +1725,8 @@ function renderPlayer(p, contractData) {
             );
         }
 
-        // Contract & Salary Cap section right after Current Season
-        if (currentContract) {
-            renderPlayerContractSection(statsContainer, contractData);
-        }
+        // Contract slot right after Current Season
+        statsContainer.appendChild(contractSlot);
 
         if (career) {
             appendFeaturedStatGrid(statsContainer, 'Career Totals', p.position === 'G'
@@ -1548,8 +1772,12 @@ function renderPlayer(p, contractData) {
                 ]
             );
         }
-    } else if (currentContract) {
-        renderPlayerContractSection(statsContainer, contractData);
+    } else {
+        statsContainer.appendChild(contractSlot);
+    }
+
+    if (contractData?.current) {
+        injectPlayerContract(contractData);
     }
 
     // Last 5 games
@@ -1671,8 +1899,16 @@ function renderPlayerContractSection(container, contractData) {
 
     const subParts = [];
     if (c.signedAt) subParts.push(`Signed ${formatDate(c.signedAt)}`);
-    if (c.signingTeam) subParts.push(c.signingTeam);
-    if (c.contractType) subParts.push(c.contractType.charAt(0).toUpperCase() + c.contractType.slice(1).replace(/_/g, ' '));
+    if (c.signingTeam) subParts.push(String(c.signingTeam));
+    if (typeof c.contractType === 'string' && c.contractType) {
+        subParts.push(c.contractType.charAt(0).toUpperCase() + c.contractType.slice(1).replace(/_/g, ' '));
+    }
+
+    const { active: activeClauses, future: futureClauses } = classifyClauses(c.clauses, contractData.season);
+    if (futureClauses.length > 0) {
+        subParts.push(`Upcoming: ${futureClauses.join(', ')}`);
+    }
+
     if (subParts.length > 0) {
         const sub = document.createElement('div');
         sub.className = 'contract-subtitle';
@@ -1680,7 +1916,6 @@ function renderPlayerContractSection(container, contractData) {
         section.appendChild(sub);
     }
 
-    const clausesList = formatClauses(c.clauses);
     const expiryYear = formatSeasonEndYear(c.endSeason);
     const expiryLabel = [expiryYear, c.expiryType].filter(Boolean).join(' ') || '—';
 
@@ -1691,7 +1926,7 @@ function renderPlayerContractSection(container, contractData) {
         { label: 'Term', value: c.termYears != null ? `${c.termYears} yr` : '—', small: false },
         { label: 'Years Left', value: c.yearsLeft != null ? String(c.yearsLeft) : '—', small: false },
         { label: 'Expiry', value: expiryLabel, small: true },
-        { label: 'Clause', value: clausesList.length ? clausesList.join(', ') : 'None', small: true },
+        { label: 'Clause', value: activeClauses.length ? activeClauses.join(', ') : 'None', small: true },
     ];
 
     const grid = document.createElement('div');
@@ -1780,11 +2015,14 @@ function renderPlayerContractSection(container, contractData) {
             const span = (h.startSeason && h.endSeason)
                 ? `${formatSeason(h.startSeason)} to ${formatSeason(h.endSeason)}`
                 : '—';
+            const contractTypeLabel = typeof h.contractType === 'string' && h.contractType
+                ? h.contractType.replace(/_/g, ' ')
+                : '—';
             const tr = document.createElement('tr');
             tr.innerHTML = `
                 <td class="left">${escapeHtml(formatDate(h.signedAt))}</td>
                 <td>${escapeHtml(h.signingTeam || '—')}</td>
-                <td class="left" style="text-transform:capitalize">${escapeHtml((h.contractType || '—').replace(/_/g, ' '))}</td>
+                <td class="left" style="text-transform:capitalize">${escapeHtml(contractTypeLabel)}</td>
                 <td>${h.termYears != null ? `${h.termYears} yr` : '—'}</td>
                 <td class="right">${escapeHtml(formatCapShort(h.totalValue))}</td>
                 <td class="right">${escapeHtml(formatCapShort(h.aav ?? h.capHit))}</td>
@@ -1885,17 +2123,21 @@ function appendSeasonHistoryTable(container, title, seasons, isGoalie, isPlayoff
 // --- Playoffs: Bracket ---
 
 async function loadBracket() {
+    const token = nextNavToken();
     setBreadcrumb([]);
     showView('bracket');
     showLoading(true);
     try {
         const data = await apiFetch('/api/playoff-bracket');
+        if (token !== navToken) return;
         renderBracket(data);
     } catch (e) {
+        if (token !== navToken) return;
         document.getElementById('bracket-content').innerHTML =
             `<p class="loading">Failed to load bracket: ${escapeHtml(e.message)}</p>`;
+    } finally {
+        if (token === navToken) showLoading(false);
     }
-    showLoading(false);
 }
 
 function renderBracket(data) {
@@ -2022,6 +2264,7 @@ function renderBracketTeam(team, seedAbbrev, wins, won, otherWon) {
 // --- Playoffs: Series Detail ---
 
 async function loadSeries(letter, topTeam, botTeam) {
+    const token = nextNavToken();
     currentSeries = { letter, topTeam, botTeam };
     currentGame = null;
     const label = `${topTeam.abbrev || 'TBD'} vs ${botTeam.abbrev || 'TBD'}`;
@@ -2033,12 +2276,15 @@ async function loadSeries(letter, topTeam, botTeam) {
     showLoading(true);
     try {
         const data = await apiFetch(`/api/playoff-series/${encodeURIComponent(letter)}`);
+        if (token !== navToken) return;
         renderSeries(data);
     } catch (e) {
+        if (token !== navToken) return;
         document.getElementById('series-content').innerHTML =
             `<p class="loading">Failed to load series: ${escapeHtml(e.message)}</p>`;
+    } finally {
+        if (token === navToken) showLoading(false);
     }
-    showLoading(false);
 }
 
 function renderSeries(data) {
@@ -2139,6 +2385,7 @@ function renderSeries(data) {
 // --- Game Summary ---
 
 async function loadGame(gameId, gameNumber, away, home) {
+    const token = nextNavToken();
     currentGame = { gameId, gameNumber, away, home };
     const gameLabel = `Game ${gameNumber}`;
     const crumbs = [{ label: 'Playoffs', onClick: loadBracket }];
@@ -2152,12 +2399,15 @@ async function loadGame(gameId, gameNumber, away, home) {
     showLoading(true);
     try {
         const data = await apiFetch(`/api/game/${encodeURIComponent(gameId)}`);
+        if (token !== navToken) return;
         renderGame(data);
     } catch (e) {
+        if (token !== navToken) return;
         document.getElementById('game-content').innerHTML =
             `<p class="loading">Failed to load game: ${escapeHtml(e.message)}</p>`;
+    } finally {
+        if (token === navToken) showLoading(false);
     }
-    showLoading(false);
 }
 
 function renderGame(data) {

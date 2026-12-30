@@ -148,10 +148,29 @@ func handlePlayoffCarousel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, data)
 }
 
+var allowedSkaterLeaderCategories = map[string]bool{
+	"goals":          true,
+	"assists":        true,
+	"points":         true,
+	"plusMinus":      true,
+	"penaltyMins":    true,
+	"goalsPp":        true,
+	"goalsSh":        true,
+	"toi":            true,
+	"faceoffLeaders": true,
+}
+
+var allowedGoalieLeaderCategories = map[string]bool{
+	"wins":                true,
+	"shutouts":            true,
+	"savePctg":            true,
+	"goalsAgainstAverage": true,
+}
+
 func handlePlayoffSeries(w http.ResponseWriter, r *http.Request) {
-	letter := r.PathValue("letter")
-	if letter == "" {
-		http.Error(w, "series letter required", http.StatusBadRequest)
+	letter := strings.ToUpper(r.PathValue("letter"))
+	if !isValidSeriesLetter(letter) {
+		http.Error(w, "valid series letter (A-O) required", http.StatusBadRequest)
 		return
 	}
 	data, err := fetchPlayoffSeries(letter)
@@ -178,13 +197,15 @@ func handleGame(w http.ResponseWriter, r *http.Request) {
 
 func handlePlayoffSkaterLeaders(w http.ResponseWriter, r *http.Request) {
 	category := r.URL.Query().Get("category")
-	if category == "" {
-		http.Error(w, "category required", http.StatusBadRequest)
+	if !allowedSkaterLeaderCategories[category] {
+		http.Error(w, "valid skater category required", http.StatusBadRequest)
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if limit <= 0 {
 		limit = 10
+	} else if limit > 100 {
+		limit = 100
 	}
 	data, err := fetchPlayoffSkaterLeaders(category, limit)
 	if err != nil {
@@ -196,13 +217,15 @@ func handlePlayoffSkaterLeaders(w http.ResponseWriter, r *http.Request) {
 
 func handlePlayoffGoalieLeaders(w http.ResponseWriter, r *http.Request) {
 	category := r.URL.Query().Get("category")
-	if category == "" {
-		http.Error(w, "category required", http.StatusBadRequest)
+	if !allowedGoalieLeaderCategories[category] {
+		http.Error(w, "valid goalie category required", http.StatusBadRequest)
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if limit <= 0 {
 		limit = 10
+	} else if limit > 100 {
+		limit = 100
 	}
 	data, err := fetchPlayoffGoalieLeaders(category, limit)
 	if err != nil {

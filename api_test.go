@@ -6,13 +6,17 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestDetermineSeasonStatus(t *testing.T) {
+	now := time.Date(2026, 4, 17, 12, 0, 0, 0, time.UTC)
+
 	tests := []struct {
 		name     string
 		sched    *ScheduleNowResponse
 		carousel *CarouselResponse
+		now      time.Time
 		want     SeasonStatus
 	}{
 		{
@@ -34,11 +38,68 @@ func TestDetermineSeasonStatus(t *testing.T) {
 					},
 				},
 			},
+			now: time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC),
 			want: SeasonStatus{
 				SeasonID:         "20262027",
 				PlayoffsActive:   false,
 				BracketAvailable: false,
 				CurrentRound:     0,
+			},
+		},
+		{
+			name: "regular season week with future playoff games stays in standings",
+			sched: &ScheduleNowResponse{
+				GameWeek: []ScheduleDay{
+					{Date: "2026-04-17", Games: []ScheduleGame{{ID: 10, GameType: 2, GameState: "FUT"}}},
+					{Date: "2026-04-20", Games: []ScheduleGame{{ID: 11, GameType: 3, GameState: "FUT"}}},
+				},
+			},
+			carousel: &CarouselResponse{
+				SeasonID:     20252026,
+				CurrentRound: 1,
+				Rounds: []CarouselRound{
+					{
+						RoundNumber: 1,
+						Series: []CarouselSeries{
+							{SeriesLetter: "A", NeededToWin: 4, TopSeed: CarouselSeed{Wins: 0}, BottomSeed: CarouselSeed{Wins: 0}},
+						},
+					},
+				},
+			},
+			now: now,
+			want: SeasonStatus{
+				SeasonID:         "20252026",
+				PlayoffsActive:   false,
+				BracketAvailable: false,
+				CurrentRound:     0,
+			},
+		},
+		{
+			name: "playoff opener day activates playoffs when regular season is done",
+			sched: &ScheduleNowResponse{
+				GameWeek: []ScheduleDay{
+					{Date: "2026-04-16", Games: []ScheduleGame{{ID: 12, GameType: 2, GameState: "OFF"}}},
+					{Date: "2026-04-17", Games: []ScheduleGame{{ID: 13, GameType: 3, GameState: "FUT"}}},
+				},
+			},
+			carousel: &CarouselResponse{
+				SeasonID:     20252026,
+				CurrentRound: 1,
+				Rounds: []CarouselRound{
+					{
+						RoundNumber: 1,
+						Series: []CarouselSeries{
+							{SeriesLetter: "A", NeededToWin: 4, TopSeed: CarouselSeed{Wins: 0}, BottomSeed: CarouselSeed{Wins: 0}},
+						},
+					},
+				},
+			},
+			now: now,
+			want: SeasonStatus{
+				SeasonID:         "20252026",
+				PlayoffsActive:   true,
+				BracketAvailable: true,
+				CurrentRound:     1,
 			},
 		},
 		{
@@ -49,6 +110,7 @@ func TestDetermineSeasonStatus(t *testing.T) {
 				},
 			},
 			carousel: nil,
+			now:      time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC),
 			want: SeasonStatus{
 				SeasonID:         currentSeasonID(),
 				PlayoffsActive:   false,
@@ -57,10 +119,10 @@ func TestDetermineSeasonStatus(t *testing.T) {
 			},
 		},
 		{
-			name: "active playoffs via schedule",
+			name: "live playoff game activates playoffs",
 			sched: &ScheduleNowResponse{
 				GameWeek: []ScheduleDay{
-					{Date: "2027-04-20", Games: []ScheduleGame{{ID: 3, GameType: 3, GameState: "FUT"}}},
+					{Date: "2027-04-20", Games: []ScheduleGame{{ID: 3, GameType: 3, GameState: "LIVE"}}},
 				},
 			},
 			carousel: &CarouselResponse{
@@ -75,6 +137,7 @@ func TestDetermineSeasonStatus(t *testing.T) {
 					},
 				},
 			},
+			now: time.Date(2027, 4, 20, 23, 0, 0, 0, time.UTC),
 			want: SeasonStatus{
 				SeasonID:         "20262027",
 				PlayoffsActive:   true,
@@ -99,6 +162,7 @@ func TestDetermineSeasonStatus(t *testing.T) {
 					},
 				},
 			},
+			now: time.Date(2027, 5, 2, 12, 0, 0, 0, time.UTC),
 			want: SeasonStatus{
 				SeasonID:         "20262027",
 				PlayoffsActive:   true,
@@ -123,6 +187,7 @@ func TestDetermineSeasonStatus(t *testing.T) {
 					},
 				},
 			},
+			now: time.Date(2026, 7, 15, 12, 0, 0, 0, time.UTC),
 			want: SeasonStatus{
 				SeasonID:         "20252026",
 				PlayoffsActive:   false,
@@ -149,6 +214,7 @@ func TestDetermineSeasonStatus(t *testing.T) {
 					},
 				},
 			},
+			now: time.Date(2026, 6, 21, 12, 0, 0, 0, time.UTC),
 			want: SeasonStatus{
 				SeasonID:         "20252026",
 				PlayoffsActive:   false,
@@ -160,11 +226,139 @@ func TestDetermineSeasonStatus(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := determineSeasonStatus(tc.sched, tc.carousel)
+			got := determineSeasonStatus(tc.sched, tc.carousel, tc.now)
 			if got != tc.want {
 				t.Errorf("determineSeasonStatus() = %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestTTLCacheBoundsAndExpiry(t *testing.T) {
+	c := newBoundedTTLCache(3)
+
+	// Expired entry is deleted on get
+	c.set("expired", http.StatusOK, []byte(`{}`), -time.Second)
+	if _, ok := c.get("expired"); ok {
+		t.Fatal("expected expired entry to miss")
+	}
+	c.mu.RLock()
+	if _, exists := c.items["expired"]; exists {
+		c.mu.RUnlock()
+		t.Fatal("expected expired entry to be deleted on get")
+	}
+	c.mu.RUnlock()
+
+	// Sweep cleans expired items before evicting live ones
+	c.set("stale1", http.StatusOK, []byte(`{}`), -time.Second)
+	c.set("live1", http.StatusOK, []byte(`{}`), 5*time.Minute)
+	c.set("live2", http.StatusOK, []byte(`{}`), 10*time.Minute)
+	c.set("live3", http.StatusOK, []byte(`{}`), 15*time.Minute)
+
+	c.mu.RLock()
+	gotLen := len(c.items)
+	_, hasStale := c.items["stale1"]
+	_, hasLive1 := c.items["live1"]
+	c.mu.RUnlock()
+	if gotLen != 3 {
+		t.Fatalf("expected cache len 3 after sweep, got %d", gotLen)
+	}
+	if hasStale || !hasLive1 {
+		t.Fatalf("expected stale1 swept and live1 retained (hasStale=%v, hasLive1=%v)", hasStale, hasLive1)
+	}
+
+	// When all entries are live, evicts soonest-expiring (live1)
+	c.set("live4", http.StatusOK, []byte(`{}`), 20*time.Minute)
+	c.mu.RLock()
+	gotLen = len(c.items)
+	_, hasLive1 = c.items["live1"]
+	_, hasLive4 := c.items["live4"]
+	c.mu.RUnlock()
+	if gotLen != 3 {
+		t.Fatalf("expected cache len 3 after eviction, got %d", gotLen)
+	}
+	if hasLive1 || !hasLive4 {
+		t.Fatalf("expected live1 evicted and live4 stored (hasLive1=%v, hasLive4=%v)", hasLive1, hasLive4)
+	}
+}
+
+func TestFetchSeasonStatusPartialFailure(t *testing.T) {
+	var failCarousel atomic.Bool
+	var carouselCalls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/schedule/now":
+			w.Write([]byte(`{"gameWeek":[]}`))
+		default:
+			carouselCalls.Add(1)
+			if failCarousel.Load() {
+				http.Error(w, "upstream error", http.StatusInternalServerError)
+				return
+			}
+			w.Write([]byte(`{"seasonId":20262027,"currentRound":2,"rounds":[{"roundNumber":1,"series":[{"seriesLetter":"A","neededToWin":4,"winningTeamId":9,"topSeed":{"wins":4},"bottomSeed":{"wins":2}}]}]}`))
+		}
+	}))
+	defer srv.Close()
+
+	origBase := nhlBaseURL
+	nhlBaseURL = srv.URL
+	seasonStatusMu.Lock()
+	origCache := seasonStatusCache
+	origExp := seasonStatusExpiresAt
+	seasonStatusCache = nil
+	seasonStatusExpiresAt = time.Time{}
+	seasonStatusMu.Unlock()
+	defer func() {
+		nhlBaseURL = origBase
+		seasonStatusMu.Lock()
+		seasonStatusCache = origCache
+		seasonStatusExpiresAt = origExp
+		seasonStatusMu.Unlock()
+	}()
+
+	// 1. Partial failure with empty cache returns degraded result but does NOT cache it
+	failCarousel.Store(true)
+	st, err := fetchSeasonStatus()
+	if err != nil {
+		t.Fatalf("expected degraded status on partial failure, got err: %v", err)
+	}
+	if st.BracketAvailable {
+		t.Fatalf("expected bracketAvailable=false without carousel data, got %+v", st)
+	}
+	seasonStatusMu.RLock()
+	cached := seasonStatusCache
+	seasonStatusMu.RUnlock()
+	if cached != nil {
+		t.Fatal("expected partial failure NOT to be cached")
+	}
+
+	// 2. Subsequent healthy call recovers immediately and populates cache
+	failCarousel.Store(false)
+	st, err = fetchSeasonStatus()
+	if err != nil {
+		t.Fatalf("expected healthy status, got err: %v", err)
+	}
+	if !st.PlayoffsActive || !st.BracketAvailable {
+		t.Fatalf("expected active playoffs from healthy response, got %+v", st)
+	}
+
+	// 3. Expire TTL and fail carousel again: returns lastGood status instead of degrading
+	seasonStatusMu.Lock()
+	seasonStatusExpiresAt = time.Now().Add(-time.Second)
+	seasonStatusMu.Unlock()
+	failCarousel.Store(true)
+
+	callsBefore := carouselCalls.Load()
+	st, err = fetchSeasonStatus()
+	if err != nil {
+		t.Fatalf("expected lastGood status on partial failure, got err: %v", err)
+	}
+	if carouselCalls.Load() <= callsBefore {
+		t.Fatal("expected expired cache to retry upstream")
+	}
+	if !st.PlayoffsActive || !st.BracketAvailable {
+		t.Fatalf("expected lastGood active playoffs preserved, got %+v", st)
 	}
 }
 
@@ -280,6 +474,9 @@ func TestHandlerValidation(t *testing.T) {
 	mux.HandleFunc("GET /api/player/{id}/contract", handlePlayerContract)
 	mux.HandleFunc("GET /api/roster/{team}", handleRoster)
 	mux.HandleFunc("GET /api/player/{id}", handlePlayer)
+	mux.HandleFunc("GET /api/playoff-series/{letter}", handlePlayoffSeries)
+	mux.HandleFunc("GET /api/playoff-leaders/skaters", handlePlayoffSkaterLeaders)
+	mux.HandleFunc("GET /api/playoff-leaders/goalies", handlePlayoffGoalieLeaders)
 
 	cases := []string{
 		"/api/team/123/lines",
@@ -288,6 +485,15 @@ func TestHandlerValidation(t *testing.T) {
 		"/api/player/abc/contract",
 		"/api/roster/bad!team",
 		"/api/player/notanumber",
+		"/api/playoff-series/..%2F..%2Fx",
+		"/api/playoff-series/Z",
+		"/api/playoff-series/AA",
+		"/api/playoff-series/1",
+		"/api/playoff-leaders/skaters",
+		"/api/playoff-leaders/skaters?category=goals%26limit=9999",
+		"/api/playoff-leaders/skaters?category=invalid",
+		"/api/playoff-leaders/goalies",
+		"/api/playoff-leaders/goalies?category=goals",
 	}
 
 	for _, path := range cases {
@@ -297,5 +503,14 @@ func TestHandlerValidation(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("GET %s returned %d, want %d", path, rec.Code, http.StatusBadRequest)
 		}
+	}
+
+	// Direct check for literal ".." path value (ServeMux redirects unencoded /.. with 307)
+	req := httptest.NewRequest(http.MethodGet, "/api/playoff-series/placeholder", nil)
+	req.SetPathValue("letter", "..")
+	rec := httptest.NewRecorder()
+	handlePlayoffSeries(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("handlePlayoffSeries(..) returned %d, want %d", rec.Code, http.StatusBadRequest)
 	}
 }

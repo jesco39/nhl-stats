@@ -1282,6 +1282,31 @@ body.team-themed .cap-limit-card.accent-gold { border-top-color: var(--gold); }
     margin-top: 10px;
 }
 
+.partial-tag {
+    display: inline-block;
+    font-size: 11px;
+    color: var(--gold);
+    background: var(--gold-soft);
+    border: 1px solid rgba(217, 180, 102, 0.34);
+    border-radius: 4px;
+    padding: 0 5px;
+    margin-left: 4px;
+    vertical-align: middle;
+}
+
+.inline-loading {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 36px 20px;
+    color: var(--text-muted);
+    font-size: 13.5px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+}
+
 /* --- Player View --- */
 
 .player-hero {

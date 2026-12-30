@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -244,16 +245,24 @@ func fetchScheduleNow() (*ScheduleNowResponse, error) {
 	return &data, nil
 }
 
-func determineSeasonStatus(sched *ScheduleNowResponse, carousel *CarouselResponse) SeasonStatus {
-	var hasRegularSeasonNow, hasPlayoffGamesNow bool
+func determineSeasonStatus(sched *ScheduleNowResponse, carousel *CarouselResponse, now time.Time) SeasonStatus {
+	today := now.Format("2006-01-02")
+	var hasRegularSeasonRemaining, hasStartedPlayoffGame, hasPlayoffGameTodayOrEarlier bool
 	if sched != nil {
 		for _, day := range sched.GameWeek {
 			for _, g := range day.Games {
 				switch g.GameType {
 				case 2:
-					hasRegularSeasonNow = true
+					if g.GameState != "OFF" && g.GameState != "FINAL" {
+						hasRegularSeasonRemaining = true
+					}
 				case 3:
-					hasPlayoffGamesNow = true
+					if g.GameState == "LIVE" || g.GameState == "CRIT" || g.GameState == "FINAL" || g.GameState == "OFF" {
+						hasStartedPlayoffGame = true
+					}
+					if day.Date != "" && day.Date <= today {
+						hasPlayoffGameTodayOrEarlier = true
+					}
 				}
 			}
 		}
@@ -282,9 +291,11 @@ func determineSeasonStatus(sched *ScheduleNowResponse, carousel *CarouselRespons
 	playoffsActive := false
 	if finalDecided {
 		playoffsActive = false
-	} else if hasPlayoffGamesNow {
+	} else if hasStartedPlayoffGame {
 		playoffsActive = true
-	} else if !hasRegularSeasonNow && carousel != nil && carousel.CurrentRound > 0 && anyPlayoffWins {
+	} else if !hasRegularSeasonRemaining && hasPlayoffGameTodayOrEarlier {
+		playoffsActive = true
+	} else if !hasRegularSeasonRemaining && carousel != nil && carousel.CurrentRound > 0 && anyPlayoffWins {
 		playoffsActive = true
 	}
 
@@ -317,10 +328,14 @@ const seasonStatusTTL = 5 * time.Minute
 
 func fetchSeasonStatus() (*SeasonStatus, error) {
 	seasonStatusMu.RLock()
-	if seasonStatusCache != nil && time.Now().Before(seasonStatusExpiresAt) {
-		cached := *seasonStatusCache
-		seasonStatusMu.RUnlock()
-		return &cached, nil
+	var lastGood *SeasonStatus
+	if seasonStatusCache != nil {
+		copied := *seasonStatusCache
+		lastGood = &copied
+		if time.Now().Before(seasonStatusExpiresAt) {
+			seasonStatusMu.RUnlock()
+			return lastGood, nil
+		}
 	}
 	seasonStatusMu.RUnlock()
 
@@ -343,10 +358,21 @@ func fetchSeasonStatus() (*SeasonStatus, error) {
 	wg.Wait()
 
 	if schedErr != nil && carouselErr != nil {
+		if lastGood != nil {
+			return lastGood, nil
+		}
 		return nil, fmt.Errorf("failed to fetch season status: schedule=%v; carousel=%v", schedErr, carouselErr)
 	}
 
-	status := determineSeasonStatus(sched, carousel)
+	if schedErr != nil || carouselErr != nil {
+		if lastGood != nil {
+			return lastGood, nil
+		}
+		status := determineSeasonStatus(sched, carousel, time.Now())
+		return &status, nil
+	}
+
+	status := determineSeasonStatus(sched, carousel, time.Now())
 
 	seasonStatusMu.Lock()
 	seasonStatusCache = &status
@@ -505,7 +531,7 @@ type LeadersResult struct {
 }
 
 func fetchPlayoffLeaders(endpoint, category string, limit int) (*LeadersResult, error) {
-	path := fmt.Sprintf("/%s/%s/3?categories=%s&limit=%d", endpoint, currentSeasonID(), category, limit)
+	path := fmt.Sprintf("/%s/%s/3?categories=%s&limit=%d", endpoint, currentSeasonID(), url.QueryEscape(category), limit)
 	var raw map[string][]LeaderEntry
 	if err := nhlGet(path, &raw); err != nil {
 		return nil, err

@@ -15,9 +15,10 @@ var eyewallBaseURL = "https://api.eyewallanalytics.com/v1"
 var errNotFound = errors.New("not found")
 
 const (
-	eyewallCacheTTL    = 30 * time.Minute
-	eyewallNotFoundTTL = 15 * time.Minute
-	eyewallMaxBodySize = 4 << 20 // 4 MiB
+	eyewallCacheTTL        = 30 * time.Minute
+	eyewallNotFoundTTL     = 15 * time.Minute
+	eyewallMaxBodySize     = 4 << 20 // 4 MiB
+	eyewallCacheMaxEntries = 512
 )
 
 type cacheItem struct {
@@ -27,19 +28,36 @@ type cacheItem struct {
 }
 
 type ttlCache struct {
-	mu    sync.RWMutex
-	items map[string]cacheItem
+	mu         sync.RWMutex
+	maxEntries int
+	items      map[string]cacheItem
 }
 
 func newTTLCache() *ttlCache {
-	return &ttlCache{items: make(map[string]cacheItem)}
+	return newBoundedTTLCache(eyewallCacheMaxEntries)
+}
+
+func newBoundedTTLCache(maxEntries int) *ttlCache {
+	return &ttlCache{
+		maxEntries: maxEntries,
+		items:      make(map[string]cacheItem),
+	}
 }
 
 func (c *ttlCache) get(key string) (cacheItem, bool) {
+	now := time.Now()
 	c.mu.RLock()
 	item, ok := c.items[key]
 	c.mu.RUnlock()
-	if !ok || time.Now().After(item.expiresAt) {
+	if !ok {
+		return cacheItem{}, false
+	}
+	if now.After(item.expiresAt) {
+		c.mu.Lock()
+		if cur, exists := c.items[key]; exists && now.After(cur.expiresAt) {
+			delete(c.items, key)
+		}
+		c.mu.Unlock()
 		return cacheItem{}, false
 	}
 	return item, true
@@ -51,11 +69,34 @@ func (c *ttlCache) set(key string, status int, body []byte, ttl time.Duration) {
 		copied = make([]byte, len(body))
 		copy(copied, body)
 	}
+	now := time.Now()
 	c.mu.Lock()
+	if c.maxEntries > 0 && len(c.items) >= c.maxEntries {
+		for k, v := range c.items {
+			if now.After(v.expiresAt) {
+				delete(c.items, k)
+			}
+		}
+		if _, exists := c.items[key]; !exists && len(c.items) >= c.maxEntries {
+			var oldestKey string
+			var oldestExpiry time.Time
+			first := true
+			for k, v := range c.items {
+				if first || v.expiresAt.Before(oldestExpiry) {
+					oldestKey = k
+					oldestExpiry = v.expiresAt
+					first = false
+				}
+			}
+			if !first {
+				delete(c.items, oldestKey)
+			}
+		}
+	}
 	c.items[key] = cacheItem{
 		body:      copied,
 		status:    status,
-		expiresAt: time.Now().Add(ttl),
+		expiresAt: now.Add(ttl),
 	}
 	c.mu.Unlock()
 }
@@ -141,4 +182,8 @@ func isValidNumericID(s string) bool {
 		}
 	}
 	return true
+}
+
+func isValidSeriesLetter(s string) bool {
+	return len(s) == 1 && s[0] >= 'A' && s[0] <= 'O'
 }
