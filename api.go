@@ -2,13 +2,16 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
-const nhlBaseURL = "https://api-web.nhle.com/v1"
+var nhlBaseURL = "https://api-web.nhle.com/v1"
 
 var httpClient = &http.Client{Timeout: 10 * time.Second}
 
@@ -20,6 +23,9 @@ func nhlGet(path string, out any) error {
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("NHL API returned status 404 for %s: %w", path, errNotFound)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("NHL API returned status %d for %s", resp.StatusCode, path)
 	}
@@ -58,6 +64,9 @@ type TeamStanding struct {
 	PointPctg        float64       `json:"pointPctg"`
 	RegulationWins   int           `json:"regulationWins"`
 	SeasonID         int           `json:"seasonId"`
+	DivisionSequence int           `json:"divisionSequence"`
+	WildcardSequence int           `json:"wildcardSequence"`
+	ClinchIndicator  string        `json:"clinchIndicator"`
 }
 
 type LocalizedName struct {
@@ -180,9 +189,217 @@ type BracketResponse struct {
 	Series []BracketSeries `json:"series"`
 }
 
+type CarouselSeed struct {
+	ID     int    `json:"id"`
+	Abbrev string `json:"abbrev"`
+	Wins   int    `json:"wins"`
+}
+
+type CarouselSeries struct {
+	SeriesLetter  string       `json:"seriesLetter"`
+	RoundNumber   int          `json:"roundNumber"`
+	NeededToWin   int          `json:"neededToWin"`
+	WinningTeamID int          `json:"winningTeamId"`
+	TopSeed       CarouselSeed `json:"topSeed"`
+	BottomSeed    CarouselSeed `json:"bottomSeed"`
+}
+
+type CarouselRound struct {
+	RoundNumber int              `json:"roundNumber"`
+	RoundLabel  string           `json:"roundLabel"`
+	RoundAbbrev string           `json:"roundAbbrev"`
+	Series      []CarouselSeries `json:"series"`
+}
+
 type CarouselResponse struct {
-	SeasonID     int `json:"seasonId"`
-	CurrentRound int `json:"currentRound"`
+	SeasonID     int             `json:"seasonId"`
+	CurrentRound int             `json:"currentRound"`
+	Rounds       []CarouselRound `json:"rounds"`
+}
+
+// --- Schedule & Season Status ---
+
+type ScheduleGame struct {
+	ID        int    `json:"id"`
+	GameType  int    `json:"gameType"`
+	GameState string `json:"gameState"`
+}
+
+type ScheduleDay struct {
+	Date  string         `json:"date"`
+	Games []ScheduleGame `json:"games"`
+}
+
+type ScheduleNowResponse struct {
+	GameWeek []ScheduleDay `json:"gameWeek"`
+}
+
+type SeasonStatus struct {
+	SeasonID         string `json:"seasonId"`
+	PlayoffsActive   bool   `json:"playoffsActive"`
+	BracketAvailable bool   `json:"bracketAvailable"`
+	CurrentRound     int    `json:"currentRound"`
+}
+
+func fetchScheduleNow() (*ScheduleNowResponse, error) {
+	var data ScheduleNowResponse
+	if err := nhlGet("/schedule/now", &data); err != nil {
+		return nil, err
+	}
+	return &data, nil
+}
+
+func determineSeasonStatus(sched *ScheduleNowResponse, carousel *CarouselResponse, now time.Time) SeasonStatus {
+	today := now.Format("2006-01-02")
+	var hasRegularSeasonRemaining, hasStartedPlayoffGame, hasPlayoffGameTodayOrEarlier bool
+	if sched != nil {
+		for _, day := range sched.GameWeek {
+			for _, g := range day.Games {
+				switch g.GameType {
+				case 2:
+					if g.GameState != "OFF" && g.GameState != "FINAL" {
+						hasRegularSeasonRemaining = true
+					}
+				case 3:
+					if g.GameState == "LIVE" || g.GameState == "CRIT" || g.GameState == "FINAL" || g.GameState == "OFF" {
+						hasStartedPlayoffGame = true
+					}
+					if day.Date != "" && day.Date <= today {
+						hasPlayoffGameTodayOrEarlier = true
+					}
+				}
+			}
+		}
+	}
+
+	var anyPlayoffWins, finalDecided bool
+	if carousel != nil {
+		for _, round := range carousel.Rounds {
+			for _, s := range round.Series {
+				if s.TopSeed.Wins > 0 || s.BottomSeed.Wins > 0 {
+					anyPlayoffWins = true
+				}
+				roundNum := s.RoundNumber
+				if roundNum == 0 {
+					roundNum = round.RoundNumber
+				}
+				if roundNum == 4 {
+					if s.WinningTeamID > 0 || (s.NeededToWin > 0 && (s.TopSeed.Wins >= s.NeededToWin || s.BottomSeed.Wins >= s.NeededToWin)) {
+						finalDecided = true
+					}
+				}
+			}
+		}
+	}
+
+	playoffsActive := false
+	if finalDecided {
+		playoffsActive = false
+	} else if hasStartedPlayoffGame {
+		playoffsActive = true
+	} else if !hasRegularSeasonRemaining && hasPlayoffGameTodayOrEarlier {
+		playoffsActive = true
+	} else if !hasRegularSeasonRemaining && carousel != nil && carousel.CurrentRound > 0 && anyPlayoffWins {
+		playoffsActive = true
+	}
+
+	bracketAvailable := playoffsActive || finalDecided
+	currentRound := 0
+	if carousel != nil && bracketAvailable {
+		currentRound = carousel.CurrentRound
+	}
+
+	seasonID := currentSeasonID()
+	if carousel != nil && carousel.SeasonID > 0 {
+		seasonID = fmt.Sprintf("%d", carousel.SeasonID)
+	}
+
+	return SeasonStatus{
+		SeasonID:         seasonID,
+		PlayoffsActive:   playoffsActive,
+		BracketAvailable: bracketAvailable,
+		CurrentRound:     currentRound,
+	}
+}
+
+var (
+	seasonStatusMu        sync.RWMutex
+	seasonStatusCache     *SeasonStatus
+	seasonStatusFetchedAt time.Time
+	seasonStatusExpiresAt time.Time
+)
+
+const (
+	seasonStatusTTL      = 5 * time.Minute
+	seasonStatusMaxStale = 1 * time.Hour
+)
+
+func fetchSeasonStatus() (*SeasonStatus, error) {
+	now := time.Now()
+	expectedSeason := currentSeasonID()
+
+	seasonStatusMu.RLock()
+	var lastGood *SeasonStatus
+	if seasonStatusCache != nil && seasonStatusCache.SeasonID == expectedSeason {
+		copied := *seasonStatusCache
+		if now.Before(seasonStatusExpiresAt) {
+			seasonStatusMu.RUnlock()
+			return &copied, nil
+		}
+		if now.Sub(seasonStatusFetchedAt) <= seasonStatusMaxStale {
+			lastGood = &copied
+		}
+	}
+	seasonStatusMu.RUnlock()
+
+	var (
+		sched       *ScheduleNowResponse
+		carousel    *CarouselResponse
+		schedErr    error
+		carouselErr error
+		wg          sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		sched, schedErr = fetchScheduleNow()
+	}()
+	go func() {
+		defer wg.Done()
+		carousel, carouselErr = fetchPlayoffCarousel()
+	}()
+	wg.Wait()
+
+	// A 404 carousel simply means no playoff data exists yet for the current season (e.g., Sept 1 rollover).
+	if errors.Is(carouselErr, errNotFound) {
+		carousel = nil
+		carouselErr = nil
+	}
+
+	if schedErr != nil && carouselErr != nil {
+		if lastGood != nil {
+			return lastGood, nil
+		}
+		return nil, fmt.Errorf("failed to fetch season status: schedule=%v; carousel=%v", schedErr, carouselErr)
+	}
+
+	if schedErr != nil || carouselErr != nil {
+		if lastGood != nil {
+			return lastGood, nil
+		}
+		status := determineSeasonStatus(sched, carousel, now)
+		return &status, nil
+	}
+
+	status := determineSeasonStatus(sched, carousel, now)
+
+	seasonStatusMu.Lock()
+	seasonStatusCache = &status
+	seasonStatusFetchedAt = now
+	seasonStatusExpiresAt = now.Add(seasonStatusTTL)
+	seasonStatusMu.Unlock()
+
+	return &status, nil
 }
 
 type SeriesSeedTeam struct {
@@ -334,7 +551,7 @@ type LeadersResult struct {
 }
 
 func fetchPlayoffLeaders(endpoint, category string, limit int) (*LeadersResult, error) {
-	path := fmt.Sprintf("/%s/%s/3?categories=%s&limit=%d", endpoint, currentSeasonID(), category, limit)
+	path := fmt.Sprintf("/%s/%s/3?categories=%s&limit=%d", endpoint, currentSeasonID(), url.QueryEscape(category), limit)
 	var raw map[string][]LeaderEntry
 	if err := nhlGet(path, &raw); err != nil {
 		return nil, err

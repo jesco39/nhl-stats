@@ -22,9 +22,14 @@ func main() {
 	mux.HandleFunc("GET /", handleIndex(templateFS))
 
 	// API proxy routes
+	mux.HandleFunc("GET /api/season-status", handleSeasonStatus)
 	mux.HandleFunc("GET /api/standings", handleStandings)
 	mux.HandleFunc("GET /api/roster/{team}", handleRoster)
+	mux.HandleFunc("GET /api/team/{team}/lines", handleTeamLines)
+	mux.HandleFunc("GET /api/team/{team}/cap", handleTeamCap)
+	mux.HandleFunc("GET /api/cap/teams", handleLeagueCap)
 	mux.HandleFunc("GET /api/player/{id}", handlePlayer)
+	mux.HandleFunc("GET /api/player/{id}/contract", handlePlayerContract)
 	mux.HandleFunc("GET /api/playoff-bracket", handlePlayoffBracket)
 	mux.HandleFunc("GET /api/playoff-carousel", handlePlayoffCarousel)
 	mux.HandleFunc("GET /api/playoff-series/{letter}", handlePlayoffSeries)

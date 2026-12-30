@@ -23,18 +23,30 @@ Listens on `http://localhost:8080`.
 | File | Purpose |
 |------|---------|
 | **main.go** | Server entry point; defines HTTP routes; embeds templates and static files; starts server on port 8080 |
-| **api.go** | NHL API client (`nhlGet`); data model structs for standings, rosters, and players; fetch functions |
-| **handlers.go** | HTTP handlers for index page and API proxy routes (`/api/standings`, `/api/roster/{team}`, `/api/player/{id}`) |
-| **templates/index.html** | Single-page app shell with standings, team, and player view sections |
-| **static/app.js** | Client-side JS; fetches API routes and renders standings, roster, and player views |
-| **static/style.css** | App styles |
+| **api.go** | NHL API client (`nhlGet`); data model structs for standings, rosters, players, schedule, and season status detection |
+| **eyewall.go** | EyeWall Analytics API client (`eyewallGetRaw`) with in-memory TTL cache for projected lines and salary cap/contract data; input validation helpers |
+| **handlers.go** | HTTP handlers for index page and API proxy routes (`/api/season-status`, `/api/standings`, `/api/roster/{team}`, `/api/team/{team}/lines`, `/api/team/{team}/cap`, `/api/cap/teams`, `/api/player/{id}`, `/api/player/{id}/contract`, playoff & game routes) |
+| **templates/index.html** | Single-page app shell with standings, salary cap, team (depth chart/roster/cap tabs), player, bracket, series, and game views |
+| **static/app.js** | Client-side JS; fetches API routes and renders standings, cap overview, team depth chart/roster/cap tabs, player stats & contracts, and playoff views |
+| **static/style.css** | Ice arena & scoreboard dark-themed responsive styling |
 
 ## API Routes
 
 - `GET /` — serves the SPA
+- `GET /api/season-status` — detects active playoffs vs. regular season/offseason using `/schedule/now` and `/playoff-series/carousel`
 - `GET /api/standings` — proxies NHL standings
 - `GET /api/roster/{team}` — proxies roster for a team abbreviation (e.g. `ANA`)
+- `GET /api/team/{team}/lines` — proxies projected line combinations from EyeWall Analytics (30-min cache)
+- `GET /api/team/{team}/cap` — proxies team salary cap & contracts from EyeWall Analytics (30-min cache)
+- `GET /api/cap/teams` — proxies league-wide team salary cap totals from EyeWall Analytics (30-min cache)
 - `GET /api/player/{id}` — proxies player landing page data by player ID
+- `GET /api/player/{id}/contract` — proxies player contract & salary breakdown from EyeWall Analytics (30-min cache; 404 cached 15 min)
+- `GET /api/playoff-bracket` — proxies current playoff bracket
+- `GET /api/playoff-carousel` — proxies playoff series carousel
+- `GET /api/playoff-series/{letter}` — proxies playoff series schedule
+- `GET /api/game/{id}` — proxies gamecenter landing summary
+- `GET /api/playoff-leaders/skaters` — proxies playoff skater stat leaders
+- `GET /api/playoff-leaders/goalies` — proxies playoff goalie stat leaders
 
 ## Deploy
 

@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"html/template"
 	"io/fs"
 	"net/http"
 	"strconv"
+	"strings"
 )
 
 func handleIndex(tmplFS fs.FS) http.HandlerFunc {
@@ -29,9 +31,9 @@ func handleStandings(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleRoster(w http.ResponseWriter, r *http.Request) {
-	team := r.PathValue("team")
-	if team == "" {
-		http.Error(w, "team abbreviation required", http.StatusBadRequest)
+	team := strings.ToUpper(r.PathValue("team"))
+	if !isValidTeamAbbrev(team) {
+		http.Error(w, "valid team abbreviation required", http.StatusBadRequest)
 		return
 	}
 	data, err := fetchRoster(team)
@@ -44,8 +46,8 @@ func handleRoster(w http.ResponseWriter, r *http.Request) {
 
 func handlePlayer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if id == "" {
-		http.Error(w, "player ID required", http.StatusBadRequest)
+	if !isValidNumericID(id) {
+		http.Error(w, "valid player ID required", http.StatusBadRequest)
 		return
 	}
 	data, err := fetchPlayer(id)
@@ -54,6 +56,78 @@ func handlePlayer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, data)
+}
+
+func handleSeasonStatus(w http.ResponseWriter, r *http.Request) {
+	data, err := fetchSeasonStatus()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, data)
+}
+
+func handleTeamLines(w http.ResponseWriter, r *http.Request) {
+	team := strings.ToUpper(r.PathValue("team"))
+	if !isValidTeamAbbrev(team) {
+		http.Error(w, "valid team abbreviation required", http.StatusBadRequest)
+		return
+	}
+	raw, err := fetchTeamLines(team)
+	if err != nil {
+		if errors.Is(err, errNotFound) {
+			http.Error(w, "lines not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeRawJSON(w, raw)
+}
+
+func handleTeamCap(w http.ResponseWriter, r *http.Request) {
+	team := strings.ToUpper(r.PathValue("team"))
+	if !isValidTeamAbbrev(team) {
+		http.Error(w, "valid team abbreviation required", http.StatusBadRequest)
+		return
+	}
+	raw, err := fetchTeamCap(team)
+	if err != nil {
+		if errors.Is(err, errNotFound) {
+			http.Error(w, "team cap not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeRawJSON(w, raw)
+}
+
+func handleLeagueCap(w http.ResponseWriter, r *http.Request) {
+	raw, err := fetchLeagueCap()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeRawJSON(w, raw)
+}
+
+func handlePlayerContract(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !isValidNumericID(id) {
+		http.Error(w, "valid player ID required", http.StatusBadRequest)
+		return
+	}
+	raw, err := fetchPlayerContract(id)
+	if err != nil {
+		if errors.Is(err, errNotFound) {
+			http.Error(w, "player contract not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeRawJSON(w, raw)
 }
 
 func handlePlayoffBracket(w http.ResponseWriter, r *http.Request) {
@@ -74,10 +148,29 @@ func handlePlayoffCarousel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, data)
 }
 
+var allowedSkaterLeaderCategories = map[string]bool{
+	"goals":          true,
+	"assists":        true,
+	"points":         true,
+	"plusMinus":      true,
+	"penaltyMins":    true,
+	"goalsPp":        true,
+	"goalsSh":        true,
+	"toi":            true,
+	"faceoffLeaders": true,
+}
+
+var allowedGoalieLeaderCategories = map[string]bool{
+	"wins":                true,
+	"shutouts":            true,
+	"savePctg":            true,
+	"goalsAgainstAverage": true,
+}
+
 func handlePlayoffSeries(w http.ResponseWriter, r *http.Request) {
-	letter := r.PathValue("letter")
-	if letter == "" {
-		http.Error(w, "series letter required", http.StatusBadRequest)
+	letter := strings.ToUpper(r.PathValue("letter"))
+	if !isValidSeriesLetter(letter) {
+		http.Error(w, "valid series letter (A-O) required", http.StatusBadRequest)
 		return
 	}
 	data, err := fetchPlayoffSeries(letter)
@@ -90,8 +183,8 @@ func handlePlayoffSeries(w http.ResponseWriter, r *http.Request) {
 
 func handleGame(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if id == "" {
-		http.Error(w, "game ID required", http.StatusBadRequest)
+	if !isValidNumericID(id) {
+		http.Error(w, "valid game ID required", http.StatusBadRequest)
 		return
 	}
 	data, err := fetchGameLanding(id)
@@ -104,13 +197,15 @@ func handleGame(w http.ResponseWriter, r *http.Request) {
 
 func handlePlayoffSkaterLeaders(w http.ResponseWriter, r *http.Request) {
 	category := r.URL.Query().Get("category")
-	if category == "" {
-		http.Error(w, "category required", http.StatusBadRequest)
+	if !allowedSkaterLeaderCategories[category] {
+		http.Error(w, "valid skater category required", http.StatusBadRequest)
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if limit <= 0 {
 		limit = 10
+	} else if limit > 100 {
+		limit = 100
 	}
 	data, err := fetchPlayoffSkaterLeaders(category, limit)
 	if err != nil {
@@ -122,13 +217,15 @@ func handlePlayoffSkaterLeaders(w http.ResponseWriter, r *http.Request) {
 
 func handlePlayoffGoalieLeaders(w http.ResponseWriter, r *http.Request) {
 	category := r.URL.Query().Get("category")
-	if category == "" {
-		http.Error(w, "category required", http.StatusBadRequest)
+	if !allowedGoalieLeaderCategories[category] {
+		http.Error(w, "valid goalie category required", http.StatusBadRequest)
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if limit <= 0 {
 		limit = 10
+	} else if limit > 100 {
+		limit = 100
 	}
 	data, err := fetchPlayoffGoalieLeaders(category, limit)
 	if err != nil {
@@ -141,4 +238,9 @@ func handlePlayoffGoalieLeaders(w http.ResponseWriter, r *http.Request) {
 func writeJSON(w http.ResponseWriter, data any) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(data)
+}
+
+func writeRawJSON(w http.ResponseWriter, raw json.RawMessage) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(raw)
 }
