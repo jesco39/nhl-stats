@@ -867,8 +867,8 @@ async function loadTeam(abbrev, teamName, teamLogo, initialTab = 'lines') {
     document.getElementById('team-tab-content').innerHTML = '';
 
     const rosterPromise = apiFetch(`/api/roster/${encodeURIComponent(abbrev)}`);
-    const linesPromise = apiFetchOptional(`/api/team/${encodeURIComponent(abbrev)}/lines`);
-    const capPromise = apiFetchOptional(`/api/team/${encodeURIComponent(abbrev)}/cap`);
+    const linesPromise = apiFetchOptional(`/api/team/${encodeURIComponent(abbrev)}/lines`).catch(() => null);
+    const capPromise = apiFetchOptional(`/api/team/${encodeURIComponent(abbrev)}/cap`).catch(() => null);
 
     let rosterFailed = false;
     try {
@@ -1649,7 +1649,7 @@ async function loadPlayer(playerId, playerName, backCrumbs) {
     document.getElementById('player-stats').innerHTML = '';
 
     const playerPromise = apiFetch(`/api/player/${encodeURIComponent(playerId)}`);
-    const contractPromise = apiFetchOptional(`/api/player/${encodeURIComponent(playerId)}/contract`);
+    const contractPromise = apiFetchOptional(`/api/player/${encodeURIComponent(playerId)}/contract`).catch(() => null);
 
     let playerLoaded = false;
     try {
