@@ -390,6 +390,12 @@ td.right, th.right {
     border: 1px solid rgba(217, 180, 102, 0.36);
 }
 
+.eliminated-badge {
+    background: rgba(148, 161, 180, 0.14);
+    color: var(--text-muted);
+    border: 1px solid rgba(148, 161, 180, 0.32);
+}
+
 .clause-badge {
     background: rgba(148, 161, 180, 0.14);
     color: var(--ice);

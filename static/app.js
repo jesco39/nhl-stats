@@ -15,17 +15,20 @@ function nextNavToken() {
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
+    const startToken = navToken;
     try {
         seasonStatus = await apiFetch('/api/season-status');
         if (seasonStatus.bracketAvailable) {
             document.getElementById('bracket-nav-link').hidden = false;
         }
+        if (navToken !== startToken) return;
         if (seasonStatus.playoffsActive) {
             loadBracket();
         } else {
             loadStandings();
         }
     } catch (e) {
+        if (navToken !== startToken) return;
         loadStandings();
     }
 });
@@ -376,6 +379,32 @@ function formatExpiry(contract) {
     return `${escapeHtml(year)}${year && type ? ' ' : ''}${badge}`;
 }
 
+function assignDefenseSlots(players, rosterById) {
+    const list = (players || []).filter(p => p && p.id);
+    if (list.length === 2 && rosterById) {
+        const s0 = String(rosterById.get(list[0].id)?.shootsCatches || '').toUpperCase();
+        const s1 = String(rosterById.get(list[1].id)?.shootsCatches || '').toUpperCase();
+        if (s0 === 'R' && s1 === 'L') {
+            return [list[1], list[0]];
+        }
+    }
+    return [list[0] || null, list[1] || null];
+}
+
+function renderClinchBadge(code) {
+    const normalized = String(code || '').toLowerCase();
+    const titles = {
+        x: 'Clinched Playoff Spot',
+        y: 'Clinched Division',
+        z: 'Clinched Conference',
+        p: "Presidents' Trophy",
+        e: 'Eliminated from Playoff Contention',
+    };
+    const title = titles[normalized] || 'Playoff Status';
+    const cls = normalized === 'e' ? 'eliminated-badge' : 'clinch-badge';
+    return `<span class="badge ${cls}" title="${escapeHtml(title)}">${escapeHtml(code)}</span>`;
+}
+
 function formatEstimateNote(note) {
     const map = {
         no_bonus_overages: 'excludes performance bonus overages',
@@ -549,7 +578,7 @@ function renderStandings(standings) {
 
             const badges = [];
             if (t.clinchIndicator) {
-                badges.push(`<span class="badge clinch-badge" title="Playoff Clinch">${escapeHtml(t.clinchIndicator)}</span>`);
+                badges.push(renderClinchBadge(t.clinchIndicator));
             }
             if (t.wildcardSequence === 1 || t.wildcardSequence === 2) {
                 badges.push(`<span class="badge wc-badge">WC${t.wildcardSequence}</span>`);
@@ -1058,7 +1087,7 @@ function buildDepthCard(player, slotPos) {
 }
 
 function renderDepthChartTab(container) {
-    const { roster, lines, linesLoading, contractById, ltirById } = currentTeamData;
+    const { roster, rosterById, lines, linesLoading, contractById, ltirById } = currentTeamData;
     const forwardLines = lines?.forwardLines || [];
     const defensePairs = lines?.defensePairs || [];
 
@@ -1170,8 +1199,9 @@ function renderDepthChartTab(container) {
                 const slots = document.createElement('div');
                 slots.className = 'line-slots defense';
 
+                const assigned = assignDefenseSlots(pair.players || [], rosterById);
                 for (let i = 0; i < 2; i++) {
-                    const p = (pair.players || [])[i];
+                    const p = assigned[i];
                     if (p && p.id) {
                         usedIds.add(p.id);
                         slots.appendChild(buildDepthCard(p, slotLabels[i]));
@@ -1919,6 +1949,18 @@ function renderPlayerContractSection(container, contractData) {
     const expiryYear = formatSeasonEndYear(c.endSeason);
     const expiryLabel = [expiryYear, c.expiryType].filter(Boolean).join(' ') || '—';
 
+    const clauseStatus = typeof c.clauseStatus?.status === 'string' ? c.clauseStatus.status.toLowerCase() : '';
+    let clauseCardValue = 'Unknown';
+    if (activeClauses.length > 0) {
+        clauseCardValue = activeClauses.join(', ');
+    } else if (clauseStatus === 'none' || clauseStatus === 'none_likely') {
+        clauseCardValue = 'None';
+    } else if (clauseStatus === 'unknown') {
+        clauseCardValue = 'Unknown';
+    } else if (futureClauses.length > 0) {
+        clauseCardValue = 'None';
+    }
+
     const cards = [
         { label: 'Cap Hit', value: formatCapShort(c.capHit), small: false },
         { label: 'AAV', value: formatCapShort(c.aav), small: false },
@@ -1926,7 +1968,7 @@ function renderPlayerContractSection(container, contractData) {
         { label: 'Term', value: c.termYears != null ? `${c.termYears} yr` : '—', small: false },
         { label: 'Years Left', value: c.yearsLeft != null ? String(c.yearsLeft) : '—', small: false },
         { label: 'Expiry', value: expiryLabel, small: true },
-        { label: 'Clause', value: activeClauses.length ? activeClauses.join(', ') : 'None', small: true },
+        { label: 'Clause', value: clauseCardValue, small: true },
     ];
 
     const grid = document.createElement('div');

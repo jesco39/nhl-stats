@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -22,6 +23,9 @@ func nhlGet(path string, out any) error {
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("NHL API returned status 404 for %s: %w", path, errNotFound)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("NHL API returned status %d for %s", resp.StatusCode, path)
 	}
@@ -321,20 +325,29 @@ func determineSeasonStatus(sched *ScheduleNowResponse, carousel *CarouselRespons
 var (
 	seasonStatusMu        sync.RWMutex
 	seasonStatusCache     *SeasonStatus
+	seasonStatusFetchedAt time.Time
 	seasonStatusExpiresAt time.Time
 )
 
-const seasonStatusTTL = 5 * time.Minute
+const (
+	seasonStatusTTL      = 5 * time.Minute
+	seasonStatusMaxStale = 1 * time.Hour
+)
 
 func fetchSeasonStatus() (*SeasonStatus, error) {
+	now := time.Now()
+	expectedSeason := currentSeasonID()
+
 	seasonStatusMu.RLock()
 	var lastGood *SeasonStatus
-	if seasonStatusCache != nil {
+	if seasonStatusCache != nil && seasonStatusCache.SeasonID == expectedSeason {
 		copied := *seasonStatusCache
-		lastGood = &copied
-		if time.Now().Before(seasonStatusExpiresAt) {
+		if now.Before(seasonStatusExpiresAt) {
 			seasonStatusMu.RUnlock()
-			return lastGood, nil
+			return &copied, nil
+		}
+		if now.Sub(seasonStatusFetchedAt) <= seasonStatusMaxStale {
+			lastGood = &copied
 		}
 	}
 	seasonStatusMu.RUnlock()
@@ -357,6 +370,12 @@ func fetchSeasonStatus() (*SeasonStatus, error) {
 	}()
 	wg.Wait()
 
+	// A 404 carousel simply means no playoff data exists yet for the current season (e.g., Sept 1 rollover).
+	if errors.Is(carouselErr, errNotFound) {
+		carousel = nil
+		carouselErr = nil
+	}
+
 	if schedErr != nil && carouselErr != nil {
 		if lastGood != nil {
 			return lastGood, nil
@@ -368,15 +387,16 @@ func fetchSeasonStatus() (*SeasonStatus, error) {
 		if lastGood != nil {
 			return lastGood, nil
 		}
-		status := determineSeasonStatus(sched, carousel, time.Now())
+		status := determineSeasonStatus(sched, carousel, now)
 		return &status, nil
 	}
 
-	status := determineSeasonStatus(sched, carousel, time.Now())
+	status := determineSeasonStatus(sched, carousel, now)
 
 	seasonStatusMu.Lock()
 	seasonStatusCache = &status
-	seasonStatusExpiresAt = time.Now().Add(seasonStatusTTL)
+	seasonStatusFetchedAt = now
+	seasonStatusExpiresAt = now.Add(seasonStatusTTL)
 	seasonStatusMu.Unlock()
 
 	return &status, nil

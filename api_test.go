@@ -345,6 +345,7 @@ func TestFetchSeasonStatusPartialFailure(t *testing.T) {
 
 	// 3. Expire TTL and fail carousel again: returns lastGood status instead of degrading
 	seasonStatusMu.Lock()
+	seasonStatusFetchedAt = time.Now()
 	seasonStatusExpiresAt = time.Now().Add(-time.Second)
 	seasonStatusMu.Unlock()
 	failCarousel.Store(true)
@@ -359,6 +360,104 @@ func TestFetchSeasonStatusPartialFailure(t *testing.T) {
 	}
 	if !st.PlayoffsActive || !st.BracketAvailable {
 		t.Fatalf("expected lastGood active playoffs preserved, got %+v", st)
+	}
+}
+
+func TestFetchSeasonStatusRolloverAndCarousel404(t *testing.T) {
+	var failSched atomic.Bool
+	var carouselCalls atomic.Int32
+	var carouselStatus atomic.Int32
+	carouselStatus.Store(http.StatusNotFound)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/schedule/now":
+			if failSched.Load() {
+				http.Error(w, "schedule error", http.StatusInternalServerError)
+				return
+			}
+			w.Write([]byte(`{"gameWeek":[]}`))
+		default:
+			carouselCalls.Add(1)
+			code := int(carouselStatus.Load())
+			if code != http.StatusOK {
+				http.Error(w, "not found", code)
+				return
+			}
+			w.Write([]byte(`{"seasonId":20262027,"currentRound":2,"rounds":[{"roundNumber":1,"series":[{"seriesLetter":"A","neededToWin":4,"winningTeamId":9,"topSeed":{"wins":4},"bottomSeed":{"wins":2}}]}]}`))
+		}
+	}))
+	defer srv.Close()
+
+	origBase := nhlBaseURL
+	nhlBaseURL = srv.URL
+	seasonStatusMu.Lock()
+	origCache := seasonStatusCache
+	origFetched := seasonStatusFetchedAt
+	origExp := seasonStatusExpiresAt
+	seasonStatusCache = nil
+	seasonStatusFetchedAt = time.Time{}
+	seasonStatusExpiresAt = time.Time{}
+	seasonStatusMu.Unlock()
+	defer func() {
+		nhlBaseURL = origBase
+		seasonStatusMu.Lock()
+		seasonStatusCache = origCache
+		seasonStatusFetchedAt = origFetched
+		seasonStatusExpiresAt = origExp
+		seasonStatusMu.Unlock()
+	}()
+
+	// 1. Carousel 404 is treated as valid empty carousel and IS cached
+	st, err := fetchSeasonStatus()
+	if err != nil {
+		t.Fatalf("expected valid status on carousel 404, got err: %v", err)
+	}
+	if st.PlayoffsActive || st.BracketAvailable || st.SeasonID != currentSeasonID() {
+		t.Fatalf("unexpected status on carousel 404: %+v", st)
+	}
+	if carouselCalls.Load() != 1 {
+		t.Fatalf("expected 1 carousel call, got %d", carouselCalls.Load())
+	}
+	// Second call hits cache without calling carousel again
+	st, err = fetchSeasonStatus()
+	if err != nil {
+		t.Fatalf("expected cached status, got err: %v", err)
+	}
+	if carouselCalls.Load() != 1 {
+		t.Fatalf("expected cached 404 carousel result (1 call), got %d", carouselCalls.Load())
+	}
+
+	// 2. lastGood from a previous season is discarded even when upstream fails
+	seasonStatusMu.Lock()
+	seasonStatusCache = &SeasonStatus{SeasonID: "20242025", PlayoffsActive: false, BracketAvailable: true, CurrentRound: 4}
+	seasonStatusFetchedAt = time.Now()
+	seasonStatusExpiresAt = time.Now().Add(-time.Second)
+	seasonStatusMu.Unlock()
+	failSched.Store(true)
+	carouselStatus.Store(http.StatusNotFound)
+
+	st, err = fetchSeasonStatus()
+	if err != nil {
+		t.Fatalf("expected degraded status after discarding previous season cache, got err: %v", err)
+	}
+	if st.BracketAvailable || st.SeasonID != currentSeasonID() {
+		t.Fatalf("expected previous season lastGood discarded, got %+v", st)
+	}
+
+	// 3. lastGood older than seasonStatusMaxStale is discarded instead of served indefinitely
+	seasonStatusMu.Lock()
+	seasonStatusCache = &SeasonStatus{SeasonID: currentSeasonID(), PlayoffsActive: true, BracketAvailable: true, CurrentRound: 2}
+	seasonStatusFetchedAt = time.Now().Add(-seasonStatusMaxStale - time.Minute)
+	seasonStatusExpiresAt = time.Now().Add(-time.Second)
+	seasonStatusMu.Unlock()
+
+	st, err = fetchSeasonStatus()
+	if err != nil {
+		t.Fatalf("expected degraded status after max-stale expiry, got err: %v", err)
+	}
+	if st.BracketAvailable {
+		t.Fatalf("expected max-stale lastGood discarded, got %+v", st)
 	}
 }
 
