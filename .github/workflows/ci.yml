@@ -47,3 +47,54 @@ jobs:
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           govulncheck ./...
+
+  deploy:
+    needs: build
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-nhl-stats
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build Linux binary
+        run: GOOS=linux GOARCH=amd64 go build -o nhl-stats-linux .
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: projects/62562760221/locations/global/workloadIdentityPools/github-actions/providers/github
+          service_account: nhl-stats-deployer@jesco39-com.iam.gserviceaccount.com
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v3
+
+      - name: Deploy binary to dunnage
+        run: |
+          gcloud compute scp --quiet \
+            --zone=us-central1-a \
+            --project=jesco39-com \
+            --ssh-key-expire-after=5m \
+            nhl-stats-linux nhl-stats-deploy@dunnage:/tmp/nhl-stats
+
+          gcloud compute ssh --quiet \
+            --zone=us-central1-a \
+            --project=jesco39-com \
+            --ssh-key-expire-after=5m \
+            nhl-stats-deploy@dunnage \
+            --command="sudo install -o nhl-stats -g nhl-stats -m 0755 /tmp/nhl-stats /opt/nhl-stats/nhl-stats && rm -f /tmp/nhl-stats && sudo systemctl restart nhl-stats && sudo systemctl is-active --quiet nhl-stats"
+
+      - name: Health check
+        run: |
+          curl --fail --silent --show-error \
+            --retry 5 --retry-delay 2 --retry-connrefused \
+            https://nhl-stats.jesco39.com/ > /dev/null

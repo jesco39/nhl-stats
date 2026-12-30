@@ -50,6 +50,17 @@ Listens on `http://localhost:8080`.
 
 ## Deploy
 
+### Automatic deploy (GitHub Actions + GCP OIDC)
+
+Merging to `main` automatically deploys `nhl-stats` to `dunnage` via the `deploy` job in `.github/workflows/ci.yml` once the `build` job passes. It can also be triggered manually from the Actions tab via `workflow_dispatch` on `main`.
+
+- **Authentication:** GCP Workload Identity Federation (OIDC) — **zero GitHub secrets** are stored.
+- **Scope:** Restricted to `jesco39/nhl-stats` on `refs/heads/main`.
+- **Binary:** Cross-compiles `GOOS=linux GOARCH=amd64 go build` (self-contained since `main.go` embeds `templates/*` and `static/*` via `//go:embed`), uploads via `gcloud compute scp` with `--ssh-key-expire-after=5m`, atomically installs to `/opt/nhl-stats/nhl-stats`, restarts `nhl-stats`, and runs a health check against `https://nhl-stats.jesco39.com/`.
+- **One-time GCP setup:** Run `bash deploy/setup-oidc.sh` (idempotent). Do **not** enable `enable-oslogin=TRUE` on `dunnage` without migrating existing local SSH keys used by `cask`, `whisky`, `guest-stay`, and `nhl-stats`.
+
+### Manual deploy (fallback)
+
 ```bash
 ./deploy.sh https://nhl-stats.jesco39.com
 ```
