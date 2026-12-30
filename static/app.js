@@ -954,6 +954,8 @@ async function loadTeam(abbrev, teamName, teamLogo, initialTab = 'lines') {
         if (!currentTeamData.lines && !currentTeamData.cap) {
             document.getElementById('team-tab-content').innerHTML =
                 `<p class="loading">Failed to load team data for ${escapeHtml(resolvedName)}.</p>`;
+        } else {
+            renderTeamViewSafe();
         }
     }
 }
