@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -296,7 +297,7 @@ func TestFetchSeasonStatusPartialFailure(t *testing.T) {
 				http.Error(w, "upstream error", http.StatusInternalServerError)
 				return
 			}
-			w.Write([]byte(`{"seasonId":20262027,"currentRound":2,"rounds":[{"roundNumber":1,"series":[{"seriesLetter":"A","neededToWin":4,"winningTeamId":9,"topSeed":{"wins":4},"bottomSeed":{"wins":2}}]}]}`))
+			w.Write([]byte(fmt.Sprintf(`{"seasonId":%s,"currentRound":2,"rounds":[{"roundNumber":1,"series":[{"seriesLetter":"A","neededToWin":4,"winningTeamId":9,"topSeed":{"wins":4},"bottomSeed":{"wins":2}}]}]}`, currentSeasonID())))
 		}
 	}))
 	defer srv.Close()
@@ -305,14 +306,17 @@ func TestFetchSeasonStatusPartialFailure(t *testing.T) {
 	nhlBaseURL = srv.URL
 	seasonStatusMu.Lock()
 	origCache := seasonStatusCache
+	origFetched := seasonStatusFetchedAt
 	origExp := seasonStatusExpiresAt
 	seasonStatusCache = nil
+	seasonStatusFetchedAt = time.Time{}
 	seasonStatusExpiresAt = time.Time{}
 	seasonStatusMu.Unlock()
 	defer func() {
 		nhlBaseURL = origBase
 		seasonStatusMu.Lock()
 		seasonStatusCache = origCache
+		seasonStatusFetchedAt = origFetched
 		seasonStatusExpiresAt = origExp
 		seasonStatusMu.Unlock()
 	}()
@@ -384,7 +388,7 @@ func TestFetchSeasonStatusRolloverAndCarousel404(t *testing.T) {
 				http.Error(w, "not found", code)
 				return
 			}
-			w.Write([]byte(`{"seasonId":20262027,"currentRound":2,"rounds":[{"roundNumber":1,"series":[{"seriesLetter":"A","neededToWin":4,"winningTeamId":9,"topSeed":{"wins":4},"bottomSeed":{"wins":2}}]}]}`))
+			w.Write([]byte(fmt.Sprintf(`{"seasonId":%s,"currentRound":2,"rounds":[{"roundNumber":1,"series":[{"seriesLetter":"A","neededToWin":4,"winningTeamId":9,"topSeed":{"wins":4},"bottomSeed":{"wins":2}}]}]}`, currentSeasonID())))
 		}
 	}))
 	defer srv.Close()

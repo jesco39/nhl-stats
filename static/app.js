@@ -867,10 +867,53 @@ async function loadTeam(abbrev, teamName, teamLogo, initialTab = 'lines') {
     document.getElementById('team-tab-content').innerHTML = '';
 
     const rosterPromise = apiFetch(`/api/roster/${encodeURIComponent(abbrev)}`);
-    const linesPromise = apiFetchOptional(`/api/team/${encodeURIComponent(abbrev)}/lines`).catch(() => null);
-    const capPromise = apiFetchOptional(`/api/team/${encodeURIComponent(abbrev)}/cap`).catch(() => null);
-
     let rosterFailed = false;
+
+    // Attach EyeWall handlers before awaiting roster so warm-cached hits hydrate into the first render
+    const linesTask = apiFetchOptional(`/api/team/${encodeURIComponent(abbrev)}/lines`)
+        .catch(() => null)
+        .then(res => {
+            if (token !== navToken) return;
+            currentTeamData.lines = res?.data || null;
+        })
+        .finally(() => {
+            if (token !== navToken) return;
+            currentTeamData.linesLoading = false;
+            if (!currentTeamData.rosterLoading && !rosterFailed) {
+                renderTeamViewSafe();
+            }
+        });
+
+    const capTask = apiFetchOptional(`/api/team/${encodeURIComponent(abbrev)}/cap`)
+        .catch(() => null)
+        .then(res => {
+            if (token !== navToken) return;
+            const cap = res?.data || null;
+            currentTeamData.cap = cap;
+            const contractById = new Map();
+            if (cap && Array.isArray(cap.contracts)) {
+                cap.contracts.forEach(c => {
+                    if (c?.player?.id && (!contractById.has(c.player.id) || c.onRoster)) {
+                        contractById.set(c.player.id, c);
+                    }
+                });
+            }
+            const ltirById = new Map();
+            const ltirPlayers = cap?.summary?.ltir?.players || [];
+            ltirPlayers.forEach(lp => {
+                if (lp?.player?.id) ltirById.set(lp.player.id, lp);
+            });
+            currentTeamData.contractById = contractById;
+            currentTeamData.ltirById = ltirById;
+        })
+        .finally(() => {
+            if (token !== navToken) return;
+            currentTeamData.capLoading = false;
+            if (!currentTeamData.rosterLoading && !rosterFailed) {
+                renderTeamViewSafe();
+            }
+        });
+
     try {
         const roster = await rosterPromise;
         if (token !== navToken) return;
@@ -892,60 +935,6 @@ async function loadTeam(abbrev, teamName, teamLogo, initialTab = 'lines') {
             }
         }
     }
-
-    // Hydrate EyeWall lines independently without blocking NHL roster
-    const linesTask = linesPromise
-        .then(res => {
-            if (token !== navToken) return;
-            currentTeamData.lines = res?.data || null;
-        })
-        .catch(() => {
-            if (token !== navToken) return;
-            currentTeamData.lines = null;
-        })
-        .finally(() => {
-            if (token !== navToken) return;
-            currentTeamData.linesLoading = false;
-            if (!currentTeamData.rosterLoading && (!rosterFailed || currentTeamData.lines || currentTeamData.cap)) {
-                showLoading(false);
-                renderTeamViewSafe();
-            }
-        });
-
-    // Hydrate EyeWall cap independently without blocking NHL roster
-    const capTask = capPromise
-        .then(res => {
-            if (token !== navToken) return;
-            const cap = res?.data || null;
-            currentTeamData.cap = cap;
-            const contractById = new Map();
-            if (cap && Array.isArray(cap.contracts)) {
-                cap.contracts.forEach(c => {
-                    if (c?.player?.id && (!contractById.has(c.player.id) || c.onRoster)) {
-                        contractById.set(c.player.id, c);
-                    }
-                });
-            }
-            const ltirById = new Map();
-            const ltirPlayers = cap?.summary?.ltir?.players || [];
-            ltirPlayers.forEach(lp => {
-                if (lp?.player?.id) ltirById.set(lp.player.id, lp);
-            });
-            currentTeamData.contractById = contractById;
-            currentTeamData.ltirById = ltirById;
-        })
-        .catch(() => {
-            if (token !== navToken) return;
-            currentTeamData.cap = null;
-        })
-        .finally(() => {
-            if (token !== navToken) return;
-            currentTeamData.capLoading = false;
-            if (!currentTeamData.rosterLoading && (!rosterFailed || currentTeamData.lines || currentTeamData.cap)) {
-                showLoading(false);
-                renderTeamViewSafe();
-            }
-        });
 
     if (rosterFailed) {
         await Promise.allSettled([linesTask, capTask]);
@@ -1669,15 +1658,11 @@ async function loadPlayer(playerId, playerName, backCrumbs) {
     if (!playerLoaded) return;
 
     // Hydrate EyeWall contract data asynchronously without blocking NHL stats
-    try {
-        const contractRes = await contractPromise;
-        if (token !== navToken) return;
-        const contractData = contractRes?.data || null;
-        if (contractData?.current) {
-            injectPlayerContract(contractData);
-        }
-    } catch (e) {
-        // Leave NHL player view intact if contract API fails or has unexpected shape
+    const contractRes = await contractPromise;
+    if (token !== navToken) return;
+    const contractData = contractRes?.data || null;
+    if (contractData?.current) {
+        injectPlayerContract(contractData);
     }
 }
 
