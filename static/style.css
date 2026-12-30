@@ -1419,6 +1419,14 @@ body.team-themed .cap-limit-card.accent-gold { border-top-color: var(--gold); }
     margin-bottom: 12px;
 }
 
+.contract-summary-grid .stat-value {
+    font-size: 26px;
+}
+
+.contract-summary-grid .stat-value.small-value {
+    font-size: 20px;
+}
+
 .stat-card {
     background: linear-gradient(180deg, var(--surface-elevated), var(--surface));
     border: 1px solid var(--border);

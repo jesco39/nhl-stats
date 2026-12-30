@@ -481,6 +481,7 @@ function buildCapBarHtml(used, ceiling, floor, large = false) {
 
 async function loadStandings() {
     const token = nextNavToken();
+    currentTeam = null;
     setBreadcrumb([]);
     showView('standings');
     showLoading(true);
@@ -620,6 +621,7 @@ function renderStandings(standings) {
 
 async function loadCapOverview() {
     const token = nextNavToken();
+    currentTeam = null;
     setBreadcrumb([]);
     showView('cap');
     showLoading(true);
@@ -848,6 +850,7 @@ async function loadTeam(abbrev, teamName, teamLogo, initialTab = 'lines') {
         roster: null,
         lines: null,
         cap: null,
+        rosterLoading: true,
         linesLoading: true,
         capLoading: true,
         rosterById: new Map(),
@@ -877,13 +880,16 @@ async function loadTeam(abbrev, teamName, teamLogo, initialTab = 'lines') {
         });
         currentTeamData.roster = roster;
         currentTeamData.rosterById = rosterById;
-        renderTeamViewSafe();
     } catch (e) {
         if (token !== navToken) return;
         rosterFailed = true;
     } finally {
-        if (token === navToken && !rosterFailed) {
-            showLoading(false);
+        if (token === navToken) {
+            currentTeamData.rosterLoading = false;
+            if (!rosterFailed) {
+                showLoading(false);
+                renderTeamViewSafe();
+            }
         }
     }
 
@@ -900,7 +906,7 @@ async function loadTeam(abbrev, teamName, teamLogo, initialTab = 'lines') {
         .finally(() => {
             if (token !== navToken) return;
             currentTeamData.linesLoading = false;
-            if (!rosterFailed || currentTeamData.lines || currentTeamData.cap) {
+            if (!currentTeamData.rosterLoading && (!rosterFailed || currentTeamData.lines || currentTeamData.cap)) {
                 showLoading(false);
                 renderTeamViewSafe();
             }
@@ -935,7 +941,7 @@ async function loadTeam(abbrev, teamName, teamLogo, initialTab = 'lines') {
         .finally(() => {
             if (token !== navToken) return;
             currentTeamData.capLoading = false;
-            if (!rosterFailed || currentTeamData.lines || currentTeamData.cap) {
+            if (!currentTeamData.rosterLoading && (!rosterFailed || currentTeamData.lines || currentTeamData.cap)) {
                 showLoading(false);
                 renderTeamViewSafe();
             }
@@ -1303,7 +1309,11 @@ function renderDepthChartTab(container) {
 }
 
 function renderRosterTab(container) {
-    const { roster, contractById, ltirById } = currentTeamData;
+    const { roster, rosterLoading, contractById, ltirById } = currentTeamData;
+    if (rosterLoading) {
+        container.innerHTML = `<div class="inline-loading"><div class="loading-spinner" aria-hidden="true"></div><span>Loading roster...</span></div>`;
+        return;
+    }
     if (!roster) {
         container.innerHTML = `<div class="empty-state-card"><p>Roster data is currently unavailable.</p></div>`;
         return;
@@ -1621,12 +1631,13 @@ function buildContractsTable(contracts, ceiling, activeSeason) {
 
 async function loadPlayer(playerId, playerName, backCrumbs) {
     const token = nextNavToken();
+    const fallbackTeam = !backCrumbs ? currentTeam?.abbrev : null;
     const crumbs = backCrumbs || (currentTeam
         ? [{ label: currentTeam.teamName, onClick: () => loadTeam(currentTeam.abbrev, currentTeam.teamName, currentTeam.teamLogo, currentTeamTab) }]
         : []);
     setBreadcrumb([...crumbs, { label: playerName }]);
-    if (currentTeam?.abbrev) {
-        applyTeamTheme(currentTeam.abbrev);
+    if (fallbackTeam) {
+        applyTeamTheme(fallbackTeam);
     } else {
         clearTeamTheme();
     }
@@ -1642,7 +1653,7 @@ async function loadPlayer(playerId, playerName, backCrumbs) {
     try {
         const playerData = await playerPromise;
         if (token !== navToken) return;
-        applyTeamTheme(playerData?.currentTeamAbbrev || currentTeam?.abbrev);
+        applyTeamTheme(playerData?.currentTeamAbbrev || fallbackTeam);
         renderPlayer(playerData, null);
         playerLoaded = true;
     } catch (e) {
@@ -2166,6 +2177,7 @@ function appendSeasonHistoryTable(container, title, seasons, isGoalie, isPlayoff
 
 async function loadBracket() {
     const token = nextNavToken();
+    currentTeam = null;
     setBreadcrumb([]);
     showView('bracket');
     showLoading(true);
@@ -2307,6 +2319,7 @@ function renderBracketTeam(team, seedAbbrev, wins, won, otherWon) {
 
 async function loadSeries(letter, topTeam, botTeam) {
     const token = nextNavToken();
+    currentTeam = null;
     currentSeries = { letter, topTeam, botTeam };
     currentGame = null;
     const label = `${topTeam.abbrev || 'TBD'} vs ${botTeam.abbrev || 'TBD'}`;
@@ -2428,6 +2441,7 @@ function renderSeries(data) {
 
 async function loadGame(gameId, gameNumber, away, home) {
     const token = nextNavToken();
+    currentTeam = null;
     currentGame = { gameId, gameNumber, away, home };
     const gameLabel = `Game ${gameNumber}`;
     const crumbs = [{ label: 'Playoffs', onClick: loadBracket }];
