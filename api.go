@@ -531,6 +531,42 @@ func fetchGameLanding(gameID string) (*GameLandingResponse, error) {
 	return &data, nil
 }
 
+// --- Play-by-Play Faceoffs ---
+
+type PlayByPlayDetails struct {
+	WinningPlayerID int `json:"winningPlayerId"`
+	LosingPlayerID  int `json:"losingPlayerId"`
+}
+
+type PlayByPlayEvent struct {
+	TypeDescKey string            `json:"typeDescKey"`
+	Details     PlayByPlayDetails `json:"details"`
+}
+
+type PlayByPlayResponse struct {
+	Plays []PlayByPlayEvent `json:"plays"`
+}
+
+func fetchGameFaceoffCounts(gameID int) (map[int]int, error) {
+	var data PlayByPlayResponse
+	if err := nhlGet(fmt.Sprintf("/gamecenter/%d/play-by-play", gameID), &data); err != nil {
+		return nil, err
+	}
+	counts := make(map[int]int)
+	for _, play := range data.Plays {
+		if play.TypeDescKey != "faceoff" {
+			continue
+		}
+		if play.Details.WinningPlayerID > 0 {
+			counts[play.Details.WinningPlayerID]++
+		}
+		if play.Details.LosingPlayerID > 0 {
+			counts[play.Details.LosingPlayerID]++
+		}
+	}
+	return counts, nil
+}
+
 // --- Playoff Leaders ---
 
 type LeaderEntry struct {

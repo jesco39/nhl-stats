@@ -336,16 +336,100 @@ function computeCapUsed(ceiling, rosterCapHit, deadCapTotal, offRosterCapHit, ca
     return (Number(rosterCapHit) || 0) + (Number(deadCapTotal) || 0) + (Number(offRosterCapHit) || 0);
 }
 
-function assignForwardSlots(players) {
-    const slots = [null, null, null]; // [LW, C, RW]
-    const unassigned = [];
+function slugifyPuckpedia(name) {
+    return String(name || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+}
 
-    (players || []).forEach(p => {
-        if (!p || !p.id) return;
+function puckpediaTeamUrl(teamName) {
+    const slug = slugifyPuckpedia(teamName);
+    return slug ? `https://puckpedia.com/team/${encodeURIComponent(slug)}` : 'https://puckpedia.com';
+}
+
+function puckpediaPlayerUrl(playerName) {
+    const slug = slugifyPuckpedia(playerName);
+    return slug ? `https://puckpedia.com/player/${encodeURIComponent(slug)}` : 'https://puckpedia.com';
+}
+
+function detectContractAnomaly(contract, capCeiling) {
+    if (!contract) return null;
+    const reasons = [];
+    const capHit = contract.capHit != null ? Number(contract.capHit) : null;
+    const totalValue = contract.totalValue != null ? Number(contract.totalValue) : null;
+    const termYears = contract.termYears != null ? Number(contract.termYears) : null;
+    const ceiling = capCeiling != null ? Number(capCeiling) : null;
+
+    if (capHit !== null && !Number.isNaN(capHit)) {
+        if (capHit >= 17_500_000) {
+            reasons.push('cap hit exceeds $17.5M (verify source figure)');
+        } else if (ceiling > 0 && capHit > ceiling * 0.20) {
+            reasons.push('cap hit exceeds 20% of salary cap ceiling');
+        }
+        if (
+            String(contract.contractType || '').toUpperCase() !== 'ELC' &&
+            capHit > 0 &&
+            totalValue > 0 &&
+            termYears > 0
+        ) {
+            const expectedAav = totalValue / termYears;
+            const maxVal = Math.max(capHit, expectedAav);
+            if (Math.abs(capHit - expectedAav) / maxVal > 0.10) {
+                reasons.push(`cap hit (${formatCapShort(capHit)}) differs from total/term (${formatCapShort(expectedAav)})`);
+            }
+        }
+    }
+
+    if (Array.isArray(contract.conflicts) && contract.conflicts.length > 0) {
+        reasons.push(`conflicting source reports (${contract.conflicts.join(', ')})`);
+    }
+
+    return reasons.length > 0 ? reasons.join('; ') : null;
+}
+
+function assignForwardSlots(players, rosterById) {
+    const slots = [null, null, null]; // [LW, C, RW]
+    const valid = (players || []).filter(p => p && p.id);
+    if (valid.length === 0) return slots;
+
+    // 1. Pick Center first; disambiguate multiple C's by faceoffsTaken from NHL play-by-play
+    const centers = valid.filter(p => String(p.position || '').toUpperCase() === 'C');
+    let centerPick = null;
+    if (centers.length > 1) {
+        centerPick = centers[0];
+        let bestFo = Number(centerPick.faceoffsTaken || 0);
+        for (let i = 1; i < centers.length; i++) {
+            const fo = Number(centers[i].faceoffsTaken || 0);
+            if (fo > bestFo) {
+                bestFo = fo;
+                centerPick = centers[i];
+            }
+        }
+    } else if (centers.length === 1) {
+        centerPick = centers[0];
+    } else {
+        let bestFo = 0;
+        for (const p of valid) {
+            const fo = Number(p.faceoffsTaken || 0);
+            if (fo > bestFo) {
+                bestFo = fo;
+                centerPick = p;
+            }
+        }
+    }
+    if (centerPick) {
+        slots[1] = centerPick;
+    }
+
+    // 2. Place remaining players by natural wing position
+    const remaining = valid.filter(p => p !== centerPick);
+    const unassigned = [];
+    remaining.forEach(p => {
         const pos = String(p.position || '').toUpperCase();
-        if (pos === 'C' && !slots[1]) {
-            slots[1] = p;
-        } else if ((pos === 'L' || pos === 'LW') && !slots[0]) {
+        if ((pos === 'L' || pos === 'LW') && !slots[0]) {
             slots[0] = p;
         } else if ((pos === 'R' || pos === 'RW') && !slots[2]) {
             slots[2] = p;
@@ -354,12 +438,25 @@ function assignForwardSlots(players) {
         }
     });
 
-    unassigned.forEach(p => {
-        const pos = String(p.position || '').toUpperCase();
-        const order = (pos === 'L' || pos === 'LW' || pos === 'R' || pos === 'RW')
-            ? [0, 2, 1]
-            : [1, 0, 2];
-        const openIdx = order.find(i => !slots[i]);
+    // 3. When both wing slots are open, use handedness if available before fallback order
+    const stillUnassigned = [];
+    if (unassigned.length > 0 && !slots[0] && !slots[2] && rosterById) {
+        unassigned.forEach(p => {
+            const shoots = String(rosterById.get(p.id)?.shootsCatches || '').toUpperCase();
+            if (shoots === 'L' && !slots[0]) {
+                slots[0] = p;
+            } else if (shoots === 'R' && !slots[2]) {
+                slots[2] = p;
+            } else {
+                stillUnassigned.push(p);
+            }
+        });
+    } else {
+        stillUnassigned.push(...unassigned);
+    }
+
+    stillUnassigned.forEach(p => {
+        const openIdx = [0, 2, 1].find(i => !slots[i]);
         if (openIdx !== undefined) {
             slots[openIdx] = p;
         }
@@ -836,6 +933,14 @@ function renderCapOverview() {
         ? '* Partial contract coverage (missing figures overstate cap space). Cap usage includes active roster cap hit, known dead cap, and off-roster LTIR against the season ceiling; estimates exclude performance bonus overages and recapture.'
         : 'Cap usage includes active roster cap hit, known dead cap, and off-roster LTIR against the season ceiling; estimates exclude performance bonus overages and recapture.';
     container.appendChild(note);
+
+    const sourceMeta = document.createElement('div');
+    sourceMeta.className = 'cap-source-meta';
+    sourceMeta.innerHTML = `
+        <span>Contract data via <a href="https://eyewallanalytics.com" target="_blank" rel="noopener noreferrer">EyeWall Analytics</a> (may contain upstream inaccuracies)</span>
+        <a href="https://puckpedia.com" target="_blank" rel="noopener noreferrer">PuckPedia ↗</a>
+    `;
+    container.appendChild(sourceMeta);
 }
 
 // --- Team View (Depth Chart, Roster, Salary Cap Tabs) ---
@@ -1063,7 +1168,12 @@ function buildDepthCard(player, slotPos) {
     const metaParts = [];
     if (rp?.sweaterNumber) metaParts.push(`<span class="jersey-num">#${rp.sweaterNumber}</span>`);
     if (contract && contract.capHit != null) {
-        metaParts.push(`<span class="cap-pill">${escapeHtml(formatCapShort(contract.capHit))}</span>`);
+        const anomaly = detectContractAnomaly(contract, currentTeamData?.cap?.summary?.capLimits?.ceiling);
+        if (anomaly) {
+            metaParts.push(`<span class="cap-pill cap-pill-warn" title="${escapeHtml(anomaly)}">⚠ ${escapeHtml(formatCapShort(contract.capHit))}</span>`);
+        } else {
+            metaParts.push(`<span class="cap-pill">${escapeHtml(formatCapShort(contract.capHit))}</span>`);
+        }
     }
     if (isLTIR) {
         metaParts.push(`<span class="badge ltir-badge">LTIR</span>`);
@@ -1146,7 +1256,7 @@ function renderDepthChartTab(container) {
                 const slots = document.createElement('div');
                 slots.className = 'line-slots forwards';
 
-                const assigned = assignForwardSlots(line.players || []);
+                const assigned = assignForwardSlots(line.players || [], rosterById);
                 for (let i = 0; i < 3; i++) {
                     const p = assigned[i];
                     if (p && p.id) {
@@ -1336,8 +1446,11 @@ function renderRosterTab(container) {
 
                 let capLineHtml = '';
                 if (contract && (contract.capHit != null || contract.expiryType)) {
+                    const anomaly = detectContractAnomaly(contract, currentTeamData?.cap?.summary?.capLimits?.ceiling);
                     const pill = contract.capHit != null
-                        ? `<span class="cap-pill">${escapeHtml(formatCapShort(contract.capHit))}</span>`
+                        ? (anomaly
+                            ? `<span class="cap-pill cap-pill-warn" title="${escapeHtml(anomaly)}">⚠ ${escapeHtml(formatCapShort(contract.capHit))}</span>`
+                            : `<span class="cap-pill">${escapeHtml(formatCapShort(contract.capHit))}</span>`)
                         : '';
                     const expYear = formatSeasonEndYear(contract.endSeason);
                     const expShort = expYear ? `'${expYear.slice(-2)}` : '';
@@ -1446,6 +1559,18 @@ function renderTeamCapTab(container) {
     const contracts = Array.isArray(cap.contracts) ? cap.contracts : [];
     const activeContracts = contracts.filter(c => c.onRoster).sort(sortByCapHitDesc);
     const offRosterContracts = contracts.filter(c => !c.onRoster).sort(sortByCapHitDesc);
+    const anomalousActive = activeContracts.filter(c => detectContractAnomaly(c, ceiling));
+
+    if (anomalousActive.length > 0) {
+        const warnBanner = document.createElement('div');
+        warnBanner.className = 'contract-warning-banner';
+        const noun = anomalousActive.length === 1 ? 'figure appears' : 'figures appear';
+        warnBanner.innerHTML = `
+            <span>⚠ ${anomalousActive.length} active contract ${noun} anomalous in the upstream EyeWall dataset and may skew team cap totals.</span>
+            <a href="${escapeHtml(puckpediaTeamUrl(currentTeam?.teamName))}" target="_blank" rel="noopener noreferrer">Verify on PuckPedia ↗</a>
+        `;
+        container.appendChild(warnBanner);
+    }
 
     // Active Roster Table
     const activeSection = document.createElement('div');
@@ -1557,6 +1682,14 @@ function renderTeamCapTab(container) {
         note.textContent = `Note: Cap space estimate ${s.estimateNotes.map(formatEstimateNote).join(', ')}.`;
         container.appendChild(note);
     }
+
+    const sourceMeta = document.createElement('div');
+    sourceMeta.className = 'cap-source-meta';
+    sourceMeta.innerHTML = `
+        <span>Contract data via <a href="https://eyewallanalytics.com" target="_blank" rel="noopener noreferrer">EyeWall Analytics</a></span>
+        <a href="${escapeHtml(puckpediaTeamUrl(currentTeam?.teamName))}" target="_blank" rel="noopener noreferrer">Verify on PuckPedia ↗</a>
+    `;
+    container.appendChild(sourceMeta);
 }
 
 function sortByCapHitDesc(a, b) {
@@ -1592,6 +1725,7 @@ function buildContractsTable(contracts, ceiling, activeSeason) {
         const pid = c.player?.id;
         const pName = c.player?.name || 'Unknown';
         const isLTIR = currentTeamData?.ltirById?.has(pid);
+        const anomaly = detectContractAnomaly(c, ceiling);
 
         const tr = document.createElement('tr');
         tr.innerHTML = `
@@ -1600,7 +1734,7 @@ function buildContractsTable(contracts, ceiling, activeSeason) {
                 ${isLTIR ? ' <span class="badge ltir-badge">LTIR</span>' : ''}
             </td>
             <td class="muted">${escapeHtml(c.position || '—')}</td>
-            <td class="right"><strong>${escapeHtml(formatCapFull(c.capHit))}</strong></td>
+            <td class="right"><strong>${escapeHtml(formatCapFull(c.capHit))}</strong>${anomaly ? ` <a class="badge anomaly-badge" href="${escapeHtml(puckpediaPlayerUrl(pName))}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(anomaly)}">⚠ Verify</a>` : ''}</td>
             <td class="muted">${escapeHtml(formatCapPct(c.capHit, ceiling))}</td>
             <td class="right">${escapeHtml(formatCapShort(c.totalValue))}</td>
             <td>${c.termYears != null ? `${c.termYears} yr` : '—'}</td>
@@ -1641,9 +1775,11 @@ async function loadPlayer(playerId, playerName, backCrumbs) {
     const contractPromise = apiFetchOptional(`/api/player/${encodeURIComponent(playerId)}/contract`).catch(() => null);
 
     let playerLoaded = false;
+    let loadedPlayerName = playerName;
     try {
         const playerData = await playerPromise;
         if (token !== navToken) return;
+        loadedPlayerName = `${playerData.firstName.default} ${playerData.lastName.default}`;
         applyTeamTheme(playerData?.currentTeamAbbrev || fallbackTeam);
         renderPlayer(playerData, null);
         playerLoaded = true;
@@ -1662,13 +1798,15 @@ async function loadPlayer(playerId, playerName, backCrumbs) {
     if (token !== navToken) return;
     const contractData = contractRes?.data || null;
     if (contractData?.current) {
-        injectPlayerContract(contractData);
+        injectPlayerContract(contractData, loadedPlayerName);
     }
 }
 
-function injectPlayerContract(contractData) {
+function injectPlayerContract(contractData, playerName) {
     const currentContract = contractData?.current;
     if (!currentContract) return;
+
+    const resolvedName = playerName || contractData?.player?.name || '';
 
     try {
         const badgeSlot = document.getElementById('player-hero-contract-slot');
@@ -1677,13 +1815,18 @@ function injectPlayerContract(contractData) {
             const expTxt = currentContract.expiryType
                 ? ` &middot; ${escapeHtml(currentContract.expiryType)}${expYr ? ` ${escapeHtml(expYr)}` : ''}`
                 : '';
-            badgeSlot.innerHTML = `<span class="cap-pill">Cap Hit: ${escapeHtml(formatCapShort(currentContract.capHit))}${expTxt}</span>`;
+            const anomaly = detectContractAnomaly(currentContract, null);
+            if (anomaly) {
+                badgeSlot.innerHTML = `<span class="cap-pill cap-pill-warn" title="${escapeHtml(anomaly)}">⚠ Cap Hit: ${escapeHtml(formatCapShort(currentContract.capHit))}${expTxt}</span>`;
+            } else {
+                badgeSlot.innerHTML = `<span class="cap-pill">Cap Hit: ${escapeHtml(formatCapShort(currentContract.capHit))}${expTxt}</span>`;
+            }
         }
 
         const sectionSlot = document.getElementById('player-contract-slot');
         if (sectionSlot) {
             sectionSlot.innerHTML = '';
-            renderPlayerContractSection(sectionSlot, contractData);
+            renderPlayerContractSection(sectionSlot, contractData, resolvedName);
         }
     } catch (e) {
         const sectionSlot = document.getElementById('player-contract-slot');
@@ -1805,7 +1948,7 @@ function renderPlayer(p, contractData) {
     }
 
     if (contractData?.current) {
-        injectPlayerContract(contractData);
+        injectPlayerContract(contractData, name);
     }
 
     // Last 5 games
@@ -1917,13 +2060,25 @@ function appendFeaturedStatGrid(container, title, cards) {
     container.appendChild(section);
 }
 
-function renderPlayerContractSection(container, contractData) {
+function renderPlayerContractSection(container, contractData, playerName) {
     const c = contractData.current;
     const history = Array.isArray(contractData.history) ? contractData.history : [];
+    const resolvedName = playerName || contractData?.player?.name || '';
 
     const section = document.createElement('div');
     section.className = 'stats-section';
     section.innerHTML = '<h3>Contract &amp; Salary Cap</h3>';
+
+    const anomaly = detectContractAnomaly(c, null);
+    if (anomaly) {
+        const warnBanner = document.createElement('div');
+        warnBanner.className = 'contract-warning-banner';
+        warnBanner.innerHTML = `
+            <span>⚠ Upstream contract figure looks anomalous: ${escapeHtml(anomaly)}.</span>
+            <a href="${escapeHtml(puckpediaPlayerUrl(resolvedName))}" target="_blank" rel="noopener noreferrer">Verify on PuckPedia ↗</a>
+        `;
+        section.appendChild(warnBanner);
+    }
 
     const subParts = [];
     if (c.signedAt) subParts.push(`Signed ${formatDate(c.signedAt)}`);
@@ -2073,6 +2228,14 @@ function renderPlayerContractSection(container, contractData) {
         scroll.appendChild(table);
         section.appendChild(scroll);
     }
+
+    const sourceMeta = document.createElement('div');
+    sourceMeta.className = 'cap-source-meta';
+    sourceMeta.innerHTML = `
+        <span>Contract data via <a href="https://eyewallanalytics.com" target="_blank" rel="noopener noreferrer">EyeWall Analytics</a></span>
+        <a href="${escapeHtml(puckpediaPlayerUrl(resolvedName))}" target="_blank" rel="noopener noreferrer">Verify on PuckPedia ↗</a>
+    `;
+    section.appendChild(sourceMeta);
 
     container.appendChild(section);
 }

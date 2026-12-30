@@ -36,7 +36,7 @@ Listens on `http://localhost:8080`.
 - `GET /api/season-status` — detects active playoffs vs. regular season/offseason using `/schedule/now` and `/playoff-series/carousel`
 - `GET /api/standings` — proxies NHL standings
 - `GET /api/roster/{team}` — proxies roster for a team abbreviation (e.g. `ANA`)
-- `GET /api/team/{team}/lines` — proxies projected line combinations from EyeWall Analytics (30-min cache)
+- `GET /api/team/{team}/lines` — proxies projected line combinations from EyeWall Analytics (30-min cache); enriches ambiguous forward lines (not exactly one `C`) with `faceoffsTaken` counts from NHL play-by-play for `basisGameId`
 - `GET /api/team/{team}/cap` — proxies team salary cap & contracts from EyeWall Analytics (30-min cache)
 - `GET /api/cap/teams` — proxies league-wide team salary cap totals from EyeWall Analytics (30-min cache)
 - `GET /api/player/{id}` — proxies player landing page data by player ID
@@ -47,6 +47,10 @@ Listens on `http://localhost:8080`.
 - `GET /api/game/{id}` — proxies gamecenter landing summary
 - `GET /api/playoff-leaders/skaters` — proxies playoff skater stat leaders
 - `GET /api/playoff-leaders/goalies` — proxies playoff goalie stat leaders
+
+## Salary Cap Data Source
+
+Contract and salary cap data comes from EyeWall Analytics (`github.com/ehlersio/nhl-contracts`, free and zero-secret). PuckPedia does not offer a public/free API and prohibits automated scraping, and the CapWages API requires a paid key. Because the upstream EyeWall dataset can contain occasional misparsed contract figures (e.g., `$18M` cap hits or `capHit` vs `totalValue / termYears` mismatches), the UI flags anomalous figures with warning badges/banners and links out to PuckPedia for verification.
 
 ## Deploy
 

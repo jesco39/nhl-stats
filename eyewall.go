@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -103,6 +104,38 @@ func (c *ttlCache) set(key string, status int, body []byte, ttl time.Duration) {
 
 var eyewallCache = newTTLCache()
 
+func eyewallFetchRaw(path string) ([]byte, int, error) {
+	req, err := http.NewRequest(http.MethodGet, eyewallBaseURL+path, nil)
+	if err != nil {
+		return nil, 0, fmt.Errorf("building EyeWall request: %w", err)
+	}
+	req.Header.Set("User-Agent", "nhl-stats/1.0")
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, 0, fmt.Errorf("EyeWall API request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, http.StatusNotFound, errNotFound
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, resp.StatusCode, fmt.Errorf("EyeWall API returned status %d for %s", resp.StatusCode, path)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, eyewallMaxBodySize))
+	if err != nil {
+		return nil, 0, fmt.Errorf("reading EyeWall API response: %w", err)
+	}
+	if !json.Valid(body) {
+		return nil, 0, fmt.Errorf("invalid JSON from EyeWall API for %s", path)
+	}
+
+	return body, http.StatusOK, nil
+}
+
 func eyewallGetRaw(path string, ttl time.Duration) (json.RawMessage, error) {
 	if item, ok := eyewallCache.get(path); ok {
 		if item.status == http.StatusNotFound {
@@ -111,41 +144,122 @@ func eyewallGetRaw(path string, ttl time.Duration) (json.RawMessage, error) {
 		return json.RawMessage(item.body), nil
 	}
 
-	req, err := http.NewRequest(http.MethodGet, eyewallBaseURL+path, nil)
-	if err != nil {
-		return nil, fmt.Errorf("building EyeWall request: %w", err)
-	}
-	req.Header.Set("User-Agent", "nhl-stats/1.0")
-
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("EyeWall API request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusNotFound {
+	body, status, err := eyewallFetchRaw(path)
+	if status == http.StatusNotFound {
 		eyewallCache.set(path, http.StatusNotFound, nil, eyewallNotFoundTTL)
 		return nil, errNotFound
 	}
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("EyeWall API returned status %d for %s", resp.StatusCode, path)
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, eyewallMaxBodySize))
 	if err != nil {
-		return nil, fmt.Errorf("reading EyeWall API response: %w", err)
-	}
-	if !json.Valid(body) {
-		return nil, fmt.Errorf("invalid JSON from EyeWall API for %s", path)
+		return nil, err
 	}
 
 	eyewallCache.set(path, http.StatusOK, body, ttl)
 	return json.RawMessage(body), nil
 }
 
+func enrichTeamLinesWithFaceoffs(raw []byte) []byte {
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return raw
+	}
+	data, ok := payload["data"].(map[string]any)
+	if !ok {
+		return raw
+	}
+	gameIDFloat, ok := data["basisGameId"].(float64)
+	if !ok || gameIDFloat <= 0 {
+		return raw
+	}
+	gameID := int(gameIDFloat)
+
+	forwardLines, ok := data["forwardLines"].([]any)
+	if !ok || len(forwardLines) == 0 {
+		return raw
+	}
+
+	needsFaceoffs := false
+	for _, lineItem := range forwardLines {
+		line, ok := lineItem.(map[string]any)
+		if !ok {
+			continue
+		}
+		players, ok := line["players"].([]any)
+		if !ok || len(players) == 0 {
+			continue
+		}
+		centerCount := 0
+		for _, pItem := range players {
+			p, ok := pItem.(map[string]any)
+			if !ok {
+				continue
+			}
+			pos, _ := p["position"].(string)
+			if strings.ToUpper(pos) == "C" {
+				centerCount++
+			}
+		}
+		if centerCount != 1 {
+			needsFaceoffs = true
+			break
+		}
+	}
+	if !needsFaceoffs {
+		return raw
+	}
+
+	counts, err := fetchGameFaceoffCounts(gameID)
+	if err != nil {
+		return raw
+	}
+
+	for _, lineItem := range forwardLines {
+		line, ok := lineItem.(map[string]any)
+		if !ok {
+			continue
+		}
+		players, ok := line["players"].([]any)
+		if !ok {
+			continue
+		}
+		for _, pItem := range players {
+			p, ok := pItem.(map[string]any)
+			if !ok {
+				continue
+			}
+			if idFloat, ok := p["id"].(float64); ok && idFloat > 0 {
+				p["faceoffsTaken"] = counts[int(idFloat)]
+			}
+		}
+	}
+
+	enriched, err := json.Marshal(payload)
+	if err != nil {
+		return raw
+	}
+	return enriched
+}
+
 func fetchTeamLines(teamAbbrev string) (json.RawMessage, error) {
-	return eyewallGetRaw(fmt.Sprintf("/nhl/teams/%s/projected-lines", teamAbbrev), eyewallCacheTTL)
+	path := fmt.Sprintf("/nhl/teams/%s/projected-lines", teamAbbrev)
+	if item, ok := eyewallCache.get(path); ok {
+		if item.status == http.StatusNotFound {
+			return nil, errNotFound
+		}
+		return json.RawMessage(item.body), nil
+	}
+
+	body, status, err := eyewallFetchRaw(path)
+	if status == http.StatusNotFound {
+		eyewallCache.set(path, http.StatusNotFound, nil, eyewallNotFoundTTL)
+		return nil, errNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	body = enrichTeamLinesWithFaceoffs(body)
+	eyewallCache.set(path, http.StatusOK, body, eyewallCacheTTL)
+	return json.RawMessage(body), nil
 }
 
 func fetchTeamCap(teamAbbrev string) (json.RawMessage, error) {
