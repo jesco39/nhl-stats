@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -615,5 +616,140 @@ func TestHandlerValidation(t *testing.T) {
 	handlePlayoffSeries(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("handlePlayoffSeries(..) returned %d, want %d", rec.Code, http.StatusBadRequest)
+	}
+}
+
+func TestFetchTeamLinesEnrichesFaceoffs(t *testing.T) {
+	var eyewallHits, pbpHits atomic.Int32
+	var failPBP atomic.Bool
+
+	eyewallSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		eyewallHits.Add(1)
+		w.Write([]byte(`{"data":{"basisGameId":2026020636,"forwardLines":[{"rank":1,"players":[{"id":8483445,"name":"Cutter Gauthier","position":"L"},{"id":8481754,"name":"Nikita Nesterenko","position":"C"},{"id":8484153,"name":"Leo Carlsson","position":"C"}]}]}}`))
+	}))
+	defer eyewallSrv.Close()
+
+	nhlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/gamecenter/2026020636/play-by-play" {
+			http.NotFound(w, r)
+			return
+		}
+		pbpHits.Add(1)
+		if failPBP.Load() {
+			http.Error(w, "upstream error", http.StatusInternalServerError)
+			return
+		}
+		w.Write([]byte(`{"plays":[
+			{"typeDescKey":"faceoff","details":{"winningPlayerId":8484153,"losingPlayerId":8479318}},
+			{"typeDescKey":"faceoff","details":{"winningPlayerId":8479318,"losingPlayerId":8484153}},
+			{"typeDescKey":"faceoff","details":{"winningPlayerId":8484153,"losingPlayerId":8476925}},
+			{"typeDescKey":"shot-on-goal","details":{"winningPlayerId":8481754,"losingPlayerId":8481754}}
+		]}`))
+	}))
+	defer nhlSrv.Close()
+
+	origEye := eyewallBaseURL
+	origNHL := nhlBaseURL
+	origCache := eyewallCache
+	eyewallBaseURL = eyewallSrv.URL
+	nhlBaseURL = nhlSrv.URL
+	eyewallCache = newTTLCache()
+	defer func() {
+		eyewallBaseURL = origEye
+		nhlBaseURL = origNHL
+		eyewallCache = origCache
+	}()
+
+	raw1, err := fetchTeamLines("ANA")
+	if err != nil {
+		t.Fatalf("fetchTeamLines(ANA) failed: %v", err)
+	}
+	raw2, err := fetchTeamLines("ANA")
+	if err != nil {
+		t.Fatalf("second fetchTeamLines(ANA) failed: %v", err)
+	}
+
+	if eyewallHits.Load() != 1 {
+		t.Errorf("expected 1 EyeWall hit (cached), got %d", eyewallHits.Load())
+	}
+	if pbpHits.Load() != 1 {
+		t.Errorf("expected 1 NHL play-by-play hit (cached), got %d", pbpHits.Load())
+	}
+
+	var parsed struct {
+		Data struct {
+			ForwardLines []struct {
+				Players []struct {
+					ID            int `json:"id"`
+					FaceoffsTaken int `json:"faceoffsTaken"`
+				} `json:"players"`
+			} `json:"forwardLines"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw1, &parsed); err != nil {
+		t.Fatalf("unmarshal enriched lines failed: %v", err)
+	}
+	got := make(map[int]int)
+	for _, p := range parsed.Data.ForwardLines[0].Players {
+		got[p.ID] = p.FaceoffsTaken
+	}
+	if got[8484153] != 3 || got[8481754] != 0 || got[8483445] != 0 {
+		t.Fatalf("unexpected faceoffsTaken map: %+v", got)
+	}
+	if string(raw1) != string(raw2) {
+		t.Errorf("expected cached second response to match first")
+	}
+
+	// Graceful fallback when NHL play-by-play returns 500
+	eyewallCache = newTTLCache()
+	failPBP.Store(true)
+	fallback, err := fetchTeamLines("ANA")
+	if err != nil {
+		t.Fatalf("expected graceful fallback on play-by-play 500, got err: %v", err)
+	}
+	if !json.Valid(fallback) {
+		t.Fatal("expected valid JSON on fallback")
+	}
+	item, ok := eyewallCache.get("/nhl/teams/ANA/projected-lines")
+	if !ok {
+		t.Fatal("expected fallback lines response to be cached")
+	}
+	remaining := time.Until(item.expiresAt)
+	if remaining <= 0 || remaining > eyewallFallbackTTL+time.Second {
+		t.Fatalf("expected fallback cache TTL <= %v, got %v", eyewallFallbackTTL, remaining)
+	}
+}
+
+func TestFetchTeamLinesSkipsPlayByPlayWhenUnambiguous(t *testing.T) {
+	var pbpHits atomic.Int32
+
+	eyewallSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"data":{"basisGameId":2026020636,"forwardLines":[{"rank":1,"players":[{"id":1,"name":"LW Player","position":"L"},{"id":2,"name":"C Player","position":"C"},{"id":3,"name":"RW Player","position":"R"}]}]}}`))
+	}))
+	defer eyewallSrv.Close()
+
+	nhlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pbpHits.Add(1)
+		w.Write([]byte(`{"plays":[]}`))
+	}))
+	defer nhlSrv.Close()
+
+	origEye := eyewallBaseURL
+	origNHL := nhlBaseURL
+	origCache := eyewallCache
+	eyewallBaseURL = eyewallSrv.URL
+	nhlBaseURL = nhlSrv.URL
+	eyewallCache = newTTLCache()
+	defer func() {
+		eyewallBaseURL = origEye
+		nhlBaseURL = origNHL
+		eyewallCache = origCache
+	}()
+
+	if _, err := fetchTeamLines("EDM"); err != nil {
+		t.Fatalf("fetchTeamLines(EDM) failed: %v", err)
+	}
+	if pbpHits.Load() != 0 {
+		t.Errorf("expected 0 NHL play-by-play hits for unambiguous line, got %d", pbpHits.Load())
 	}
 }
