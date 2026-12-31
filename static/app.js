@@ -355,6 +355,14 @@ function puckpediaPlayerUrl(playerName) {
     return slug ? `https://puckpedia.com/player/${encodeURIComponent(slug)}` : 'https://puckpedia.com';
 }
 
+const FINANCIAL_CONFLICT_FIELDS = new Set([
+    'cap_hit_usd',
+    'aav_usd',
+    'total_usd',
+    'term_years',
+    'nhl_salary_usd',
+]);
+
 function detectContractAnomaly(contract, capCeiling) {
     if (!contract) return null;
     const reasons = [];
@@ -384,7 +392,12 @@ function detectContractAnomaly(contract, capCeiling) {
     }
 
     if (Array.isArray(contract.conflicts) && contract.conflicts.length > 0) {
-        reasons.push(`conflicting source reports (${contract.conflicts.join(', ')})`);
+        const financialConflicts = contract.conflicts.filter(
+            f => typeof f === 'string' && FINANCIAL_CONFLICT_FIELDS.has(f.toLowerCase())
+        );
+        if (financialConflicts.length > 0) {
+            reasons.push(`conflicting financial source reports (${financialConflicts.join(', ')})`);
+        }
     }
 
     return reasons.length > 0 ? reasons.join('; ') : null;

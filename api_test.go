@@ -710,6 +710,14 @@ func TestFetchTeamLinesEnrichesFaceoffs(t *testing.T) {
 	if !json.Valid(fallback) {
 		t.Fatal("expected valid JSON on fallback")
 	}
+	item, ok := eyewallCache.get("/nhl/teams/ANA/projected-lines")
+	if !ok {
+		t.Fatal("expected fallback lines response to be cached")
+	}
+	remaining := time.Until(item.expiresAt)
+	if remaining <= 0 || remaining > eyewallFallbackTTL+time.Second {
+		t.Fatalf("expected fallback cache TTL <= %v, got %v", eyewallFallbackTTL, remaining)
+	}
 }
 
 func TestFetchTeamLinesSkipsPlayByPlayWhenUnambiguous(t *testing.T) {

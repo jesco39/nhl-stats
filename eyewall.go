@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ var errNotFound = errors.New("not found")
 
 const (
 	eyewallCacheTTL        = 30 * time.Minute
+	eyewallFallbackTTL     = 2 * time.Minute
 	eyewallNotFoundTTL     = 15 * time.Minute
 	eyewallMaxBodySize     = 4 << 20 // 4 MiB
 	eyewallCacheMaxEntries = 512
@@ -157,24 +159,24 @@ func eyewallGetRaw(path string, ttl time.Duration) (json.RawMessage, error) {
 	return json.RawMessage(body), nil
 }
 
-func enrichTeamLinesWithFaceoffs(raw []byte) []byte {
+func enrichTeamLinesWithFaceoffs(raw []byte) ([]byte, bool) {
 	var payload map[string]any
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return raw
+		return raw, true
 	}
 	data, ok := payload["data"].(map[string]any)
 	if !ok {
-		return raw
+		return raw, true
 	}
 	gameIDFloat, ok := data["basisGameId"].(float64)
 	if !ok || gameIDFloat <= 0 {
-		return raw
+		return raw, true
 	}
 	gameID := int(gameIDFloat)
 
 	forwardLines, ok := data["forwardLines"].([]any)
 	if !ok || len(forwardLines) == 0 {
-		return raw
+		return raw, true
 	}
 
 	needsFaceoffs := false
@@ -204,12 +206,13 @@ func enrichTeamLinesWithFaceoffs(raw []byte) []byte {
 		}
 	}
 	if !needsFaceoffs {
-		return raw
+		return raw, true
 	}
 
 	counts, err := fetchGameFaceoffCounts(gameID)
 	if err != nil {
-		return raw
+		log.Printf("nhl-stats: failed to fetch faceoff counts for game %d: %v", gameID, err)
+		return raw, false
 	}
 
 	for _, lineItem := range forwardLines {
@@ -234,9 +237,10 @@ func enrichTeamLinesWithFaceoffs(raw []byte) []byte {
 
 	enriched, err := json.Marshal(payload)
 	if err != nil {
-		return raw
+		log.Printf("nhl-stats: failed to marshal enriched lines for game %d: %v", gameID, err)
+		return raw, false
 	}
-	return enriched
+	return enriched, true
 }
 
 func fetchTeamLines(teamAbbrev string) (json.RawMessage, error) {
@@ -257,8 +261,12 @@ func fetchTeamLines(teamAbbrev string) (json.RawMessage, error) {
 		return nil, err
 	}
 
-	body = enrichTeamLinesWithFaceoffs(body)
-	eyewallCache.set(path, http.StatusOK, body, eyewallCacheTTL)
+	body, enrichedOK := enrichTeamLinesWithFaceoffs(body)
+	ttl := eyewallCacheTTL
+	if !enrichedOK {
+		ttl = eyewallFallbackTTL
+	}
+	eyewallCache.set(path, http.StatusOK, body, ttl)
 	return json.RawMessage(body), nil
 }
 
